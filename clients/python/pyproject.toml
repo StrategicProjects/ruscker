@@ -17,6 +17,7 @@ authors = [
     { name = "Carlos Amorim", email = "carlos.agaf@ufpe.br" },
     { name = "Diogo Bezerra", email = "diogo.bezerra@ufpe.br" },
     { name = "Júlia Nascimento Barreto", email = "juliabarreto@gd.seplag.pe.gov.br" },
+    { name = "Hortênsia Nunes Braz de Oliveira", email = "hortensia.nunes@condepefidem.pe.gov.br" },
 ]
 keywords = ["oidc", "openid-connect", "sso", "authentication", "pkce"]
 dependencies = [

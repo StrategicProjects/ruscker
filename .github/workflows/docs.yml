@@ -77,11 +77,13 @@ jobs:
           Rscript -e 'pkgdown::build_site("clients/r", override = list(destination = file.path(getwd(), "book/book/r")), preview = FALSE)'
           test -f book/book/r/index.html
 
-      - uses: actions/configure-pages@v6
+      - uses: actions/configure-pages@v5
 
-      - uses: actions/upload-pages-artifact@v5
+      # v3 + deploy-pages v4: with the v5 pair the deploy step found no
+      # artifact right after a successful upload (2026-12-04).
+      - uses: actions/upload-pages-artifact@v3
         with:
           path: book/book
 
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@v4

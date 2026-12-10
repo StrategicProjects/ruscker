@@ -96,3 +96,115 @@ async fn landing_logos_use_the_shared_gallery_picker() {
         "the datalist should be replaced by the gallery picker"
     );
 }
+
+/// A same-origin form POST as the admin, the way the browser sends it.
+async fn post_form(app: &axum::Router, cookie: &str, uri: &str, body: &str) -> StatusCode {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("cookie", cookie)
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+/// "Restore defaults" promises to keep titles, logos and texts. Of the
+/// banner (#1129) it resets the look only; what the operator WROTE stays.
+#[tokio::test]
+async fn appearance_reset_keeps_the_banner_content() {
+    use ruscker_admin::db;
+    let state = state_with_db().await;
+    let pool = state.db.clone().unwrap();
+    let sid = state.admin_sessions.create(Role::Admin, None).await;
+    let cookie = format!("{COOKIE_NAME}={sid}");
+
+    let mut lc = db::landing::fetch(&pool).await.unwrap();
+    lc.intro_style = Some("banner".into());
+    lc.intro_banner_theme = Some("solid".into());
+    lc.intro_banner_size = Some("spacious".into());
+    lc.intro_bg_color = Some("#1e3a8a".into());
+    lc.intro_text_color = Some("#ffffff".into());
+    lc.intro_eyebrow = Some("Analytics".into());
+    lc.intro_title = Some("Explore".into());
+    lc.intro_cta_label = Some("Browse".into());
+    lc.intro_cta_url = Some("#catalog".into());
+    lc.intro_logo = Some("ruscker-mark.svg".into());
+    lc.intro_top_link_label = Some("Main portal".into());
+    lc.intro_top_link_url = Some("https://example.org".into());
+    lc.intro_quick_links = vec![ruscker_config::BannerQuickLink {
+        label: "Finance".into(),
+        url: None,
+    }];
+    db::landing::update(&pool, &lc, None).await.unwrap();
+
+    let app = router(state);
+    let status = post_form(&app, &cookie, "/admin/landing/appearance/reset", "").await;
+    assert!(status.is_redirection() || status.is_success(), "reset answered {status}");
+
+    let got = db::landing::fetch(&pool).await.unwrap();
+    // The look is back to the defaults…
+    assert!(got.intro_style.is_none());
+    assert!(got.intro_banner_theme.is_none());
+    assert!(got.intro_banner_size.is_none());
+    assert!(got.intro_bg_color.is_none());
+    assert!(got.intro_text_color.is_none());
+    // …and the content is where it was.
+    assert_eq!(got.intro_eyebrow.as_deref(), Some("Analytics"));
+    assert_eq!(got.intro_title.as_deref(), Some("Explore"));
+    assert_eq!(got.intro_cta_label.as_deref(), Some("Browse"));
+    assert_eq!(got.intro_cta_url.as_deref(), Some("#catalog"));
+    assert_eq!(got.intro_logo.as_deref(), Some("ruscker-mark.svg"));
+    assert_eq!(got.intro_top_link_label.as_deref(), Some("Main portal"));
+    assert_eq!(got.intro_top_link_url.as_deref(), Some("https://example.org"));
+    assert_eq!(got.intro_quick_links.len(), 1);
+}
+
+/// The banner's emblem is a Media filename: renaming the image must move
+/// the reference, and deleting it must drop the reference — like the
+/// banner background and the sign-in image.
+#[tokio::test]
+async fn media_rename_and_delete_follow_the_banner_emblem() {
+    use ruscker_admin::db;
+    let state = state_with_db().await;
+    let pool = state.db.clone().unwrap();
+    let sid = state.admin_sessions.create(Role::Admin, None).await;
+    let cookie = format!("{COOKIE_NAME}={sid}");
+
+    let image = db::images::list_all(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|i| i.filename == "ruscker-mark.svg")
+        .expect("seeded built-in logo");
+    let mut lc = db::landing::fetch(&pool).await.unwrap();
+    lc.intro_style = Some("banner".into());
+    lc.intro_logo = Some("ruscker-mark.svg".into());
+    db::landing::update(&pool, &lc, None).await.unwrap();
+
+    let app = router(state);
+    let uri = format!("/admin/media/{}/rename", image.id);
+    let status = post_form(&app, &cookie, &uri, "newname=emblem").await;
+    assert!(status.is_redirection(), "rename answered {status}");
+    let renamed = db::images::filename_for(&pool, &image.id).await.unwrap().unwrap();
+    assert_eq!(renamed, "emblem.svg");
+    assert_eq!(
+        db::landing::fetch(&pool).await.unwrap().intro_logo.as_deref(),
+        Some("emblem.svg"),
+        "the banner still points at the old filename"
+    );
+
+    let uri = format!("/admin/media/{}/delete", image.id);
+    let status = post_form(&app, &cookie, &uri, "").await;
+    assert!(status.is_redirection() || status.is_success(), "delete answered {status}");
+    assert!(
+        db::landing::fetch(&pool).await.unwrap().intro_logo.is_none(),
+        "a deleted image is still referenced by the banner"
+    );
+}

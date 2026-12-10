@@ -672,6 +672,61 @@ pub struct LandingCustomization {
     #[serde(default, rename = "intro-image")]
     pub intro_image: Option<String>,
 
+    /// Optional eyebrow / badge text shown above the `banner` title.
+    #[serde(default, rename = "intro-eyebrow", skip_serializing_if = "Option::is_none")]
+    pub intro_eyebrow: Option<String>,
+
+    /// Optional headline shown inside the `banner` above the intro text.
+    #[serde(default, rename = "intro-title", skip_serializing_if = "Option::is_none")]
+    pub intro_title: Option<String>,
+
+    /// Optional call-to-action button label inside the `banner`.
+    #[serde(default, rename = "intro-cta-label", skip_serializing_if = "Option::is_none")]
+    pub intro_cta_label: Option<String>,
+
+    /// Optional call-to-action button URL inside the `banner`
+    /// (`http://`, `https://`, `/`, or `#` fragment).
+    #[serde(default, rename = "intro-cta-url", skip_serializing_if = "Option::is_none")]
+    pub intro_cta_url: Option<String>,
+
+    /// Visual variant for the `banner` intro style: `"accent"` (default),
+    /// `"subtle"`, or `"solid"`.
+    #[serde(default, rename = "intro-banner-theme", skip_serializing_if = "Option::is_none")]
+    pub intro_banner_theme: Option<String>,
+
+    /// Vertical padding preset for the `banner` intro style: `"compact"`,
+    /// `"normal"` (default), or `"spacious"`.
+    #[serde(default, rename = "intro-banner-size", skip_serializing_if = "Option::is_none")]
+    pub intro_banner_size: Option<String>,
+
+    /// Optional custom background color/gradient for the `banner` intro style.
+    #[serde(default, rename = "intro-bg-color", skip_serializing_if = "Option::is_none")]
+    pub intro_bg_color: Option<String>,
+
+    /// Optional custom text color for the `banner` intro style.
+    #[serde(default, rename = "intro-text-color", skip_serializing_if = "Option::is_none")]
+    pub intro_text_color: Option<String>,
+
+    /// Optional emblem / side logo for the `banner` intro style: a
+    /// Media-library **filename**, served from `/assets/img/<filename>`.
+    #[serde(default, rename = "intro-logo", skip_serializing_if = "Option::is_none")]
+    pub intro_logo: Option<String>,
+
+    /// Optional top-right pill button label inside the `banner`.
+    #[serde(default, rename = "intro-top-link-label", skip_serializing_if = "Option::is_none")]
+    pub intro_top_link_label: Option<String>,
+
+    /// Optional top-right pill button URL inside the `banner`.
+    #[serde(default, rename = "intro-top-link-url", skip_serializing_if = "Option::is_none")]
+    pub intro_top_link_url: Option<String>,
+
+    /// Optional quick-access chips at the bottom of the `banner`: a list
+    /// of `{label, url}`. Without `url` the chip fills the catalog search
+    /// with its label; with one it is a link. A list (not a delimited
+    /// string) so a label can hold any character.
+    #[serde(default, rename = "intro-quick-links", skip_serializing_if = "Vec::is_empty")]
+    pub intro_quick_links: Vec<BannerQuickLink>,
+
     /// Layout of the sign-in page (#1083): `"card"` (default — a centred
     /// card), `"split"` (the form beside a panel with the portal's brand
     /// and an optional image) or `"minimal"` (the form alone, no card).
@@ -920,6 +975,98 @@ impl LandingCustomization {
             .map(str::trim)
             .filter(|s| !s.is_empty())
     }
+    /// Banner visual variant: `accent` (default) | `subtle` | `solid`.
+    pub fn effective_intro_banner_theme(&self) -> &str {
+        match self.intro_banner_theme.as_deref() {
+            Some("solid") => "solid",
+            Some("subtle") => "subtle",
+            _ => "accent",
+        }
+    }
+    /// Banner vertical size preset: `compact` | `normal` (default) | `spacious`.
+    pub fn effective_intro_banner_size(&self) -> &str {
+        match self.intro_banner_size.as_deref() {
+            Some("compact") => "compact",
+            Some("spacious") => "spacious",
+            _ => "normal",
+        }
+    }
+    /// Banner headline, trimmed; `None` when blank.
+    pub fn effective_intro_title(&self) -> Option<&str> {
+        self.intro_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+    /// Banner CTA `(label, url)` when both are non-empty and the URL uses a
+    /// safe scheme (`https://`, `http://`, `/`, or `#`).
+    pub fn effective_intro_cta(&self) -> Option<(&str, &str)> {
+        let label = self
+            .intro_cta_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let url = self
+            .intro_cta_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| is_safe_cta_url(s))?;
+        Some((label, url))
+    }
+    /// Banner side emblem/logo filename, trimmed; `None` when blank.
+    pub fn effective_intro_logo(&self) -> Option<&str> {
+        self.intro_logo
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+    /// Banner top-right pill link `(label, url)` when both are non-empty and safe.
+    pub fn effective_intro_top_link(&self) -> Option<(&str, &str)> {
+        let label = self
+            .intro_top_link_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let url = self
+            .intro_top_link_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| is_safe_cta_url(s))?;
+        Some((label, url))
+    }
+    /// Eyebrow badges split on `|`, trimmed and non-empty.
+    pub fn effective_intro_eyebrows(&self) -> Vec<&str> {
+        self.intro_eyebrow
+            .as_deref()
+            .map(|s| {
+                s.split('|')
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    /// Quick-access chips as `(label, Option<safe_url>)`: labels trimmed,
+    /// blank ones dropped. A URL that is not [`is_safe_cta_url`] is
+    /// discarded, which turns the chip into a catalog filter instead of
+    /// rendering a link we would not want to emit.
+    pub fn effective_intro_quick_links(&self) -> Vec<(&str, Option<&str>)> {
+        self.intro_quick_links
+            .iter()
+            .filter_map(|q| {
+                let label = q.label.trim();
+                if label.is_empty() {
+                    return None;
+                }
+                let url = q
+                    .url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|u| is_safe_cta_url(u));
+                Some((label, url))
+            })
+            .collect()
+    }
     /// Grouping of the `sections` layout (#1066): `type` (default) |
     /// `subject`. Unknown/absent ⇒ `type`, the pre-#1066 behaviour.
     pub fn effective_catalog_sections_by(&self) -> &str {
@@ -944,6 +1091,37 @@ impl LandingCustomization {
             _ => "none",
         }
     }
+}
+
+/// Validates a banner CTA URL: permits `https://`, `http://`, single-leading-slash
+/// relative paths (`/…`), or in-page anchors (`#…`), rejecting `javascript:`,
+/// `data:`, protocol-relative `//…`, and control characters. A backslash
+/// is refused anywhere: browsers read `\` as `/`, so `/\host` would be the
+/// protocol-relative form again.
+pub fn is_safe_cta_url(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().any(|c| c.is_control() || c == '\\') {
+        return false;
+    }
+    if s.starts_with("https://") || s.starts_with("http://") {
+        return true;
+    }
+    if s.starts_with('#') && s.len() > 1 {
+        return true;
+    }
+    s.starts_with('/') && !s.starts_with("//")
+}
+
+/// One quick-access chip of the `banner` intro. See
+/// [`LandingCustomization::intro_quick_links`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BannerQuickLink {
+    /// Text on the chip. Without a `url` it is also the search term.
+    pub label: String,
+    /// Optional link (`https://`, `http://`, `/path` or `#anchor`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// A logo rendered in the public landing header or footer. See
@@ -2536,6 +2714,74 @@ proxy:
             ..Default::default()
         };
         assert_eq!(lc.effective_intro_image(), None, "blank image collapses");
+    }
+
+    #[test]
+    fn cta_url_accepts_only_web_paths_and_anchors() {
+        for ok in ["https://example.org/x", "http://example.org", "/docs", "#catalog", " /docs "] {
+            assert!(is_safe_cta_url(ok), "should accept {ok:?}");
+        }
+        for bad in [
+            "",
+            "#",
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            "data:text/html,x",
+            "//evil.example",
+            "evil.example",
+            "mailto:a@example.org",
+            "/\\evil.example/path",
+            "https://example.org\\@evil.example",
+            "/a\nb",
+        ] {
+            assert!(!is_safe_cta_url(bad), "should refuse {bad:?}");
+        }
+    }
+
+    #[test]
+    fn banner_cta_needs_label_and_safe_url() {
+        let mut lc = LandingCustomization {
+            intro_cta_label: Some(" Browse ".into()),
+            intro_cta_url: Some("#catalog".into()),
+            ..Default::default()
+        };
+        assert_eq!(lc.effective_intro_cta(), Some(("Browse", "#catalog")));
+        lc.intro_cta_url = Some("javascript:alert(1)".into());
+        assert_eq!(lc.effective_intro_cta(), None);
+        lc.intro_cta_url = Some("#catalog".into());
+        lc.intro_cta_label = Some("   ".into());
+        assert_eq!(lc.effective_intro_cta(), None);
+    }
+
+    #[test]
+    fn banner_eyebrows_split_on_pipe() {
+        let lc = LandingCustomization {
+            intro_eyebrow: Some(" Analytics | | Open data ".into()),
+            ..Default::default()
+        };
+        assert_eq!(lc.effective_intro_eyebrows(), vec!["Analytics", "Open data"]);
+        assert!(LandingCustomization::default().effective_intro_eyebrows().is_empty());
+    }
+
+    #[test]
+    fn banner_quick_links_yaml_and_sanitizing() {
+        let yaml = "proxy:\n  landing-customization:\n    intro-style: banner\n    intro-quick-links:\n      - label: Finance\n      - label: \"A | B => C\"\n        url: https://example.org/docs\n      - label: Bad\n        url: javascript:alert(1)\n      - label: \"  \"\n";
+        let cfg: Config = serde_yaml_ng::from_str(yaml).unwrap();
+        let lc = &cfg.proxy.landing_customization;
+        assert_eq!(
+            lc.effective_intro_quick_links(),
+            vec![
+                ("Finance", None),
+                // Any character is fine in a label: it is a list, not a
+                // delimited string.
+                ("A | B => C", Some("https://example.org/docs")),
+                // An unsafe URL is dropped; the chip falls back to a filter.
+                ("Bad", None),
+            ]
+        );
+        // Nothing set ⇒ the key is not written on export.
+        let out = serde_yaml_ng::to_string(&LandingCustomization::default()).unwrap();
+        assert!(!out.contains("intro-quick-links"));
     }
 
     #[test]

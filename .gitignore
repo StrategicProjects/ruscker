@@ -48,3 +48,7 @@ CLAUDE.md
 
 # mdBook generated site
 /book/book/
+.Rproj.user
+
+# Agent instructions kept locally, like CLAUDE.md
+AGENTS.md

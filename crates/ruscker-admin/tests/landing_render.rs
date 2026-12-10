@@ -655,3 +655,111 @@ async fn intro_banner_image_is_inline_encoded_and_only_when_set() {
     assert!(!evil.contains("background-image:url("));
     assert!(!evil.contains("has-image"));
 }
+
+#[tokio::test]
+async fn intro_banner_direct_customization_renders_variants_and_structure() {
+    let body = render_yaml(&intro_yaml(concat!(
+        "    intro-style: banner\n",
+        "    intro-banner-theme: solid\n",
+        "    intro-banner-size: spacious\n",
+        "    intro-bg-color: \"linear-gradient(135deg, #f95b0d 0%, #c93d07 100%)\"\n",
+        "    intro-text-color: \"#ffffff\"\n",
+        "    intro-eyebrow: \"Analytics | Open data\"\n",
+        "    intro-title: \"Explore the catalog\"\n",
+        "    intro-cta-label: \"Browse\"\n",
+        "    intro-cta-url: \"#catalog\"\n",
+        "    intro-logo: \"emblem.png\"\n",
+        "    intro-top-link-label: \"Main portal\"\n",
+        "    intro-top-link-url: \"https://example.org\"\n",
+        "    intro-quick-links:\n",
+        "      - label: Finance\n",
+        "      - label: Docs\n",
+        "        url: https://example.com\n",
+    )))
+    .await;
+    assert!(body.contains("landing-intro--banner-solid"));
+    assert!(body.contains("landing-intro--banner-spacious"));
+    assert!(body.contains("has-custom-bg"));
+    assert!(body.contains("has-custom-fg"));
+    assert!(body.contains("--banner-bg:linear-gradient(135deg, #f95b0d 0%, #c93d07 100%)"));
+    assert!(body.contains("--banner-fg:#ffffff"));
+    // The colour that reads on the text colour, for the action button.
+    assert!(body.contains("--banner-on-fg:#18181b"));
+    assert!(body.contains("<span class=\"landing-banner__eyebrow\">Analytics</span>"));
+    assert!(body.contains("<span class=\"landing-banner__eyebrow is-secondary\">Open data</span>"));
+    assert!(body.contains("<h2 class=\"landing-banner__title\">Explore the catalog</h2>"));
+    assert!(body.contains("<a class=\"landing-banner__cta\" href=\"#catalog\">Browse"));
+    // …and the anchor that link points at exists on the page.
+    assert!(body.contains("id=\"catalog\""));
+    assert!(body.contains("landing-banner__logo"));
+    assert!(body.contains("/assets/img/emblem.png"));
+    assert!(body.contains("Main portal"));
+    assert!(body.contains("data-quick-search=\"Finance\""));
+    assert!(body.contains("href=\"https://example.com\""));
+
+    // Unsafe CTA URL scheme must be dropped.
+    let xss = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-cta-label: \"Bad\"\n    intro-cta-url: \"javascript:alert(1)\"\n",
+    ))
+    .await;
+    assert!(!xss.contains("landing-banner__cta"));
+    assert!(!xss.contains("javascript:alert"));
+}
+
+/// A custom background is one value for both themes, so the text must not
+/// stay on the theme's colour: without an explicit text colour the page
+/// carries the readable one, chosen from the background.
+#[tokio::test]
+async fn intro_banner_custom_background_gets_a_readable_text_colour() {
+    let light = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-bg-color: \"#fef3c7\"\n",
+    ))
+    .await;
+    assert!(light.contains("--banner-bg:#fef3c7;--banner-fg:#18181b;--banner-on-fg:#ffffff"));
+    assert!(light.contains("has-custom-fg"));
+    assert!(light.contains("has-on-fg"));
+
+    let dark = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-bg-color: \"#0f172a\"\n",
+    ))
+    .await;
+    assert!(dark.contains("--banner-bg:#0f172a;--banner-fg:#ffffff;--banner-on-fg:#18181b"));
+
+    // An explicit text colour always wins over the automatic one.
+    let explicit = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-bg-color: \"#fef3c7\"\n    intro-text-color: \"#7c2d12\"\n",
+    ))
+    .await;
+    assert!(explicit.contains("--banner-fg:#7c2d12"));
+
+    // A text colour we cannot judge: the button keeps its own colours
+    // instead of a guessed label on the text colour.
+    let named = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-text-color: black\n",
+    ))
+    .await;
+    assert!(named.contains("--banner-fg:black"));
+    assert!(!named.contains("--banner-on-fg"));
+    assert!(!named.contains("has-on-fg"));
+
+    // Over a photo the wash follows the theme, so the text does too.
+    let photo = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-bg-color: \"#000000\"\n    intro-image: hero.webp\n",
+    ))
+    .await;
+    assert!(photo.contains("--banner-bg:#000000"));
+    assert!(!photo.contains("--banner-fg"));
+
+    // Not a colour: dropped whole, nothing reaches the style attribute.
+    let inject = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-bg-color: \"#fff;position:fixed;inset:0\"\n",
+    ))
+    .await;
+    assert!(!inject.contains("position:fixed"));
+    assert!(!inject.contains("--banner-"));
+
+    // No colours set: nothing inline, the stylesheet's theme colours apply.
+    let plain = render_yaml(&intro_yaml("    intro-style: banner\n")).await;
+    assert!(!plain.contains("--banner-"));
+    assert!(!plain.contains("has-custom-"));
+}

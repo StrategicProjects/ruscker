@@ -52,6 +52,24 @@ pub fn routes() -> Router<AppState> {
         .route("/", get(index))
 }
 
+/// The `banner` options that only add CSS classes (#1129): its variant
+/// and size, and which operator colours are in effect.
+#[derive(Default)]
+struct BannerLook<'a> {
+    theme: &'a str,
+    size: &'a str,
+    has_custom_bg: bool,
+    /// A text colour is in effect, explicit or chosen from the background.
+    has_custom_fg: bool,
+    /// …and the colour that reads on it is known (see `contrast_text`).
+    has_on_fg: bool,
+}
+
+struct BannerQuickLink {
+    label: String,
+    url: String,
+}
+
 #[derive(Template)]
 #[template(path = "landing.html")]
 struct LandingPage<'a> {
@@ -77,13 +95,22 @@ struct LandingPage<'a> {
     /// the default `text` style, so that markup stays byte-identical to
     /// the pre-#1065 paragraph. See [`intro_classes`].
     intro_class: String,
-    /// Banner background image URL (#1065), mount-prefixed and with the
-    /// filename percent-encoded so it cannot break out of the inline
-    /// `url('…')`. Empty unless the style is `banner` AND an image is set.
-    /// The only intro styling that goes inline: theme-dependent colours
-    /// (the overlay included) live in the stylesheet, where they follow
-    /// the client-side `data-theme` toggle.
+    /// Banner background image URL (#1065), mount-prefixed and percent-encoded.
+    /// Kept separate from `intro_banner_vars` so the template's literal `'...'`
+    /// around `url('{{ intro_bg_url }}')` is not HTML-escaped by Askama.
     intro_bg_url: String,
+    /// Optional `--banner-bg` / `--banner-fg` CSS custom properties.
+    intro_banner_vars: String,
+    /// Optional structured banner content (only populated when `intro_style == "banner"`).
+    intro_eyebrows: Vec<String>,
+    intro_title: String,
+    intro_cta_label: String,
+    intro_cta_url: String,
+    intro_logo_url: String,
+    intro_top_link_label: String,
+    intro_top_link_url: String,
+    intro_quick_links: Vec<BannerQuickLink>,
+    has_banner_extras: bool,
     /// Header title — `landing-customization.title` override, else
     /// `proxy.title`, else the localized `landing-title` (#468).
     header_title: String,
@@ -493,10 +520,112 @@ async fn index(
     } else {
         String::new()
     };
+    // Structured banner content (#1129). Everything below is empty unless
+    // the style is `banner`, so the other styles render as before.
+    let is_banner = intro_style == "banner";
+    let banner_bg_color = is_banner
+        .then(|| sanitize_css_color(&lc.intro_bg_color))
+        .flatten();
+    // The custom background is ONE value for both themes, so the text
+    // cannot stay on the theme's colour: a light background would get the
+    // dark theme's light text. Without an explicit text colour, pick the
+    // readable one from the background itself.
+    //
+    // Not over a photo, though: there the image and its theme-following
+    // wash are what is painted, not the colour, and the theme's own text
+    // colour is the one made to read on that wash.
+    let banner_text_color = is_banner
+        .then(|| {
+            sanitize_css_color(&lc.intro_text_color).or_else(|| {
+                banner_bg_color
+                    .as_deref()
+                    .filter(|_| intro_bg_url.is_empty())
+                    .and_then(contrast_text)
+                    .map(str::to_string)
+            })
+        })
+        .flatten();
+    // The colour that reads ON the text colour (the action button is
+    // filled with the text colour). Unknown for a text colour we cannot
+    // judge (`rgb(…)`, a named one): then the button keeps its own look.
+    let banner_on_fg = banner_text_color.as_deref().and_then(contrast_text);
+    let intro_banner_vars = {
+        let mut parts = Vec::new();
+        if let Some(bg) = &banner_bg_color {
+            parts.push(format!("--banner-bg:{bg}"));
+        }
+        if let Some(fg) = &banner_text_color {
+            parts.push(format!("--banner-fg:{fg}"));
+            if let Some(on_fg) = banner_on_fg {
+                parts.push(format!("--banner-on-fg:{on_fg}"));
+            }
+        }
+        match (parts.is_empty(), intro_bg_url.is_empty()) {
+            (true, _) => String::new(),
+            // After the inline `background-image:url(…)`.
+            (false, false) => format!(";{}", parts.join(";")),
+            (false, true) => parts.join(";"),
+        }
+    };
+    let intro_eyebrows: Vec<String> = if is_banner {
+        lc.effective_intro_eyebrows()
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let intro_title = is_banner
+        .then(|| lc.effective_intro_title())
+        .flatten()
+        .unwrap_or_default()
+        .to_string();
+    let (intro_cta_label, intro_cta_url) = is_banner
+        .then(|| lc.effective_intro_cta())
+        .flatten()
+        .map(|(l, u)| (l.to_string(), banner_href(&state.base_path, u)))
+        .unwrap_or_default();
+    let intro_logo_url = is_banner
+        .then(|| lc.effective_intro_logo())
+        .flatten()
+        .filter(|f| !f.starts_with('.') && !f.contains(['/', '\\']))
+        .map(|f| format!("{}/assets/img/{}", state.base_path, urlencoding::encode(f)))
+        .unwrap_or_default();
+    let (intro_top_link_label, intro_top_link_url) = is_banner
+        .then(|| lc.effective_intro_top_link())
+        .flatten()
+        .map(|(l, u)| (l.to_string(), banner_href(&state.base_path, u)))
+        .unwrap_or_default();
+    let intro_quick_links: Vec<BannerQuickLink> = if is_banner {
+        lc.effective_intro_quick_links()
+            .into_iter()
+            .map(|(label, url)| BannerQuickLink {
+                label: label.to_string(),
+                url: url
+                    .map(|u| banner_href(&state.base_path, u))
+                    .unwrap_or_default(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let has_banner_extras = !intro_eyebrows.is_empty()
+        || !intro_title.is_empty()
+        || !intro_cta_url.is_empty()
+        || !intro_logo_url.is_empty()
+        || !intro_top_link_url.is_empty()
+        || !intro_quick_links.is_empty();
     let intro_class = intro_classes(
         intro_style,
         lc.effective_intro_align(),
         !intro_bg_url.is_empty(),
+        BannerLook {
+            theme: lc.effective_intro_banner_theme(),
+            size: lc.effective_intro_banner_size(),
+            has_custom_bg: banner_bg_color.is_some(),
+            has_custom_fg: banner_text_color.is_some(),
+            has_on_fg: banner_on_fg.is_some(),
+        },
     );
 
     // SEO: explicit overrides win; otherwise sensible fallbacks
@@ -678,6 +807,16 @@ async fn index(
         intro: crate::markdown::render_inline(&intro),
         intro_class,
         intro_bg_url,
+        intro_banner_vars,
+        intro_eyebrows,
+        intro_title,
+        intro_cta_label,
+        intro_cta_url,
+        intro_logo_url,
+        intro_top_link_label,
+        intro_top_link_url,
+        intro_quick_links,
+        has_banner_extras,
         header_title,
         header_subtitle,
         // Footer override (blank ⇒ the default version+wordmark lockup).
@@ -753,7 +892,14 @@ async fn index(
 /// - `banner` ⇒ `--banner` (centred by default in CSS), plus `--left`
 ///   when left-aligned and `has-image` when a background image is set
 ///   (which switches on the readability overlay).
-fn intro_classes(style: &str, align: &str, has_image: bool) -> String {
+fn intro_classes(style: &str, align: &str, has_image: bool, look: BannerLook<'_>) -> String {
+    let BannerLook {
+        theme: banner_theme,
+        size: banner_size,
+        has_custom_bg,
+        has_custom_fg,
+        has_on_fg,
+    } = look;
     let mut c = String::new();
     match style {
         "banner" => {
@@ -763,6 +909,27 @@ fn intro_classes(style: &str, align: &str, has_image: bool) -> String {
             }
             if has_image {
                 c.push_str(" has-image");
+            }
+            match banner_theme {
+                "solid" => c.push_str(" landing-intro--banner-solid"),
+                "subtle" => c.push_str(" landing-intro--banner-subtle"),
+                _ => {}
+            }
+            match banner_size {
+                "compact" => c.push_str(" landing-intro--banner-compact"),
+                "spacious" => c.push_str(" landing-intro--banner-spacious"),
+                _ => {}
+            }
+            if has_custom_bg {
+                c.push_str(" has-custom-bg");
+            }
+            if has_custom_fg {
+                c.push_str(" has-custom-fg");
+            }
+            // Only with a known label colour does the action button
+            // take the banner's colours.
+            if has_on_fg {
+                c.push_str(" has-on-fg");
             }
         }
         "card" => {
@@ -850,6 +1017,92 @@ fn analytics_provider_snippet(provider: &str, key: &str) -> Option<(String, Stri
         }
         _ => None,
     }
+}
+
+/// A banner link as written in the page: a site-relative `/path` gets
+/// the mount prefix (so it works when Ruscker is served under a
+/// subpath); absolute URLs and `#anchors` go out as they are.
+///
+/// A path that already carries the prefix (copied from the address bar of
+/// the deployed portal, `/box/app/demo/`) is left alone instead of
+/// becoming `/box/box/…`.
+fn banner_href(base_path: &str, url: &str) -> String {
+    let already_prefixed = !base_path.is_empty()
+        && url
+            .strip_prefix(base_path)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']));
+    if url.starts_with('/') && !already_prefixed {
+        format!("{base_path}{url}")
+    } else {
+        url.to_string()
+    }
+}
+
+/// The text colour that reads on `css` — near-black or white — judged
+/// from the hex colours in it (one colour, or the stops of a gradient,
+/// averaged). `None` when it holds no hex colour (`rgb(…)`, a named
+/// colour) or a translucent one (`#0000`, `#11223380`): what shows
+/// through is the page, which changes with the theme. Then the caller
+/// keeps the theme's text colour.
+///
+/// The cut is the WCAG contrast ratio: whichever of the two candidates
+/// contrasts more with the background's relative luminance.
+fn contrast_text(css: &str) -> Option<&'static str> {
+    const DARK: &str = "#18181b";
+    const LIGHT: &str = "#ffffff";
+    let stops = hex_colors(css)?;
+    if stops.is_empty() {
+        return None;
+    }
+    let lum = stops.iter().map(|c| relative_luminance(*c)).sum::<f64>() / stops.len() as f64;
+    let dark_lum = relative_luminance((0x18, 0x18, 0x1b));
+    let with_light = 1.05 / (lum + 0.05);
+    let with_dark = (lum + 0.05) / (dark_lum + 0.05);
+    Some(if with_light >= with_dark { LIGHT } else { DARK })
+}
+
+/// Every `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` in a CSS value, as
+/// `(r, g, b)`. `None` when any of them is not fully opaque.
+fn hex_colors(css: &str) -> Option<Vec<(u8, u8, u8)>> {
+    let mut out = Vec::new();
+    for chunk in css.split('#').skip(1) {
+        let digits: Vec<u8> = chunk
+            .chars()
+            .take_while(char::is_ascii_hexdigit)
+            .filter_map(|c| c.to_digit(16).map(|d| d as u8))
+            .collect();
+        let opaque = match digits.len() {
+            4 => digits[3] == 15,
+            8 => digits[6] == 15 && digits[7] == 15,
+            _ => true,
+        };
+        if !opaque {
+            return None;
+        }
+        match digits.len() {
+            3 | 4 => out.push((digits[0] * 17, digits[1] * 17, digits[2] * 17)),
+            6 | 8 => out.push((
+                digits[0] * 16 + digits[1],
+                digits[2] * 16 + digits[3],
+                digits[4] * 16 + digits[5],
+            )),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// WCAG relative luminance of an sRGB colour, 0 (black) to 1 (white).
+fn relative_luminance((r, g, b): (u8, u8, u8)) -> f64 {
+    fn channel(v: u8) -> f64 {
+        let c = f64::from(v) / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
 }
 
 /// Accept a CSS colour (or gradient) value only if it can't break out of
@@ -1052,7 +1305,42 @@ mod analytics_tests {
 
 #[cfg(test)]
 mod sanitize_tests {
-    use super::sanitize_css_color;
+    use super::{banner_href, contrast_text, hex_colors, sanitize_css_color};
+
+    #[test]
+    fn contrast_text_picks_the_readable_colour() {
+        assert_eq!(contrast_text("#ffffff"), Some("#18181b"));
+        assert_eq!(contrast_text("#fef3c7"), Some("#18181b"));
+        assert_eq!(contrast_text("#000"), Some("#ffffff"));
+        assert_eq!(contrast_text("#0f6e56"), Some("#ffffff"));
+        assert_eq!(
+            contrast_text("linear-gradient(135deg, #1e3a8a 0%, #0f172a 100%)"),
+            Some("#ffffff")
+        );
+        // No hex colour to judge from: the caller keeps the theme's text.
+        assert_eq!(contrast_text("rgb(15, 110, 86)"), None);
+        assert_eq!(contrast_text("teal"), None);
+        assert_eq!(
+            hex_colors("#abc, #112233ff and #12 #zzz"),
+            Some(vec![(170, 187, 204), (17, 34, 51)])
+        );
+        // Translucent: the page shows through, so there is no one answer.
+        assert_eq!(contrast_text("#0000"), None);
+        assert_eq!(contrast_text("linear-gradient(90deg, #000 0%, #00000080 100%)"), None);
+        assert_eq!(contrast_text("#000f"), Some("#ffffff"));
+    }
+
+    #[test]
+    fn banner_href_prefixes_only_site_relative_paths() {
+        assert_eq!(banner_href("/box", "/docs"), "/box/docs");
+        assert_eq!(banner_href("", "/docs"), "/docs");
+        assert_eq!(banner_href("/box", "#catalog"), "#catalog");
+        // Already carrying the prefix: not doubled. A mere look-alike is.
+        assert_eq!(banner_href("/box", "/box/app/demo/"), "/box/app/demo/");
+        assert_eq!(banner_href("/box", "/box"), "/box");
+        assert_eq!(banner_href("/box", "/boxes"), "/box/boxes");
+        assert_eq!(banner_href("/box", "https://example.org/x"), "https://example.org/x");
+    }
 
     fn san(s: &str) -> Option<String> {
         sanitize_css_color(&Some(s.to_string()))

@@ -278,6 +278,22 @@ proxy:
     intro-style: banner                # `text` (default) | `banner` | `card`
     intro-align: center                # `left` | `center` — banner/card only
     intro-image: hero.webp             # Media-library filename — banner only
+    # Optional banner content — all of it ignored unless `intro-style: banner`
+    intro-banner-theme: solid          # `accent` (default) | `subtle` | `solid`
+    intro-banner-size: spacious        # `compact` | `normal` (default) | `spacious`
+    intro-bg-color: "#1e3a8a"          # a colour or a CSS gradient
+    intro-text-color: "#ffffff"        # empty ⇒ chosen from the background
+    intro-eyebrow: "Analytics | Open data"   # badges, separated by `|`
+    intro-title: "Explore the catalog"
+    intro-cta-label: "Browse"
+    intro-cta-url: "#catalog"
+    intro-logo: emblem.svg             # Media-library filename
+    intro-top-link-label: "Main portal"
+    intro-top-link-url: "https://example.org"
+    intro-quick-links:
+      - label: Finance                 # no url ⇒ fills the catalog search
+      - label: Docs
+        url: https://example.org/docs
     login-layout: split                # sign-in page: `card` (default) | `split` | `minimal`
     login-image: side.webp             # Media-library filename — split only
 
@@ -334,6 +350,16 @@ Field reference:
 | `intro-style` | enum | `text` | How the intro renders: `text` (plain justified paragraph), `banner` (a hero band in the content column — larger type, generous padding, a background tinted from the portal accent that follows the light/dark theme) or `card` (inside a bordered surface). Unknown values render `text`. |
 | `intro-align` | enum | style default | `left` or `center`, for `banner` and `card`. Unset ⇒ `center` for `banner`, `left` for `card`. The `text` style ignores it. |
 | `intro-image` | filename | none | Optional `banner` background: a Media-library filename (e.g. `hero.webp`, served from `/assets/img/`). A theme-aware overlay keeps the text readable. Paths and URLs are refused; ignored by the other styles. |
+| `intro-banner-theme` | enum | `accent` | Look of the `banner`: `accent` (tinted from the portal accent), `subtle` (plain surface with an accent edge) or `solid` (filled with the accent, light text). Unknown values render `accent`. |
+| `intro-banner-size` | enum | `normal` | Vertical padding of the `banner`: `compact`, `normal` or `spacious`. |
+| `intro-bg-color` | CSS colour | none | Custom `banner` background: a colour (`#1e3a8a`) or a gradient (`linear-gradient(135deg, #f95b0d 0%, #c93d07 100%)`). **One value for both the light and the dark theme.** Characters outside a colour/gradient make the value ignored. |
+| `intro-text-color` | CSS colour | automatic | `banner` text colour. Empty with a custom background ⇒ near-black or white, whichever reads better on the background's hex colours; empty without one ⇒ the theme's text colour. A background that cannot be judged — no hex colour (`rgb(…)`, a named colour) or a translucent one — keeps the theme's colour, so set this too; so does a banner with `intro-image`, where the theme-following wash over the photo is what the text sits on. |
+| `intro-eyebrow` | string | none | Small badges above the `banner` headline; several are separated by `\|`. |
+| `intro-title` | string | none | `banner` headline, plain text. |
+| `intro-cta-label` / `intro-cta-url` | string | none | Action button of the `banner`; both are needed. The URL must be `https://…`, `http://…`, a site path (`/docs`, which gets the mount prefix under a subpath) or an in-page anchor — `#catalog` scrolls to the app catalog. Anything else (`javascript:`, `//host`) is dropped. |
+| `intro-logo` | filename | none | Emblem beside the `banner` text: a Media-library filename, like `intro-image`. |
+| `intro-top-link-label` / `intro-top-link-url` | string | none | Pill link at the top right of the `banner`; same URL rules as the action button. |
+| `intro-quick-links` | list | `[]` | Quick-access chips under the `banner` text, each `{label, url}`. Without `url` the chip fills the catalog search with its label; with one (same URL rules) it is a link. The editor keeps at most 12. |
 | `login-layout` | enum | `card` | Layout of the sign-in page: `card` (centred card), `split` (the form beside a brand panel, hidden on narrow screens) or `minimal` (the form alone). Presets only — the page takes no custom HTML or CSS. |
 | `login-image` | filename | none | Image of the `split` panel: a Media-library filename. Paths and URLs are refused; without it the panel uses the portal's colours. |
 | `seo-title` | string | `proxy.title` | Override for `<title>`. |

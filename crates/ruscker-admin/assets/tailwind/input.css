@@ -870,6 +870,10 @@ input[type="range"]::-moz-range-thumb {
   border-bottom: 0.5px solid var(--border);
 }
 
+/* In-page link target (`#catalog`, e.g. the banner's action button):
+   stop below the sticky filter cluster instead of under it. */
+#catalog { scroll-margin-top: 160px; }
+
 /* ─── Filter row: search pill + sort button ───────────────────── */
 .search-pill {
   display: flex; align-items: center; gap: 8px;
@@ -2302,6 +2306,14 @@ textarea.spec-form-input { resize: vertical; min-height: 64px; }
   color: var(--text-muted); font-size: 18px;
 }
 .landing-logo-image-row { display: flex; gap: 8px; align-items: center; }
+/* One banner quick-access chip in the editor: label | link | remove. */
+.landing-chip-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+}
 .landing-logo-pick { padding: 7px 11px; font-size: 12px; white-space: nowrap; flex: none; }
 .landing-logo-card__remove { flex: none; margin-top: 22px; }
 .landing-logo-card__grid {
@@ -2511,26 +2523,324 @@ input[type="color"].cover-swatch::-webkit-color-swatch { border: 0; border-radiu
 .landing-intro--banner {
   position: relative;
   isolation: isolate; /* scopes the ::before overlay below the text */
-  color: var(--text);
-  font-size: clamp(1rem, 0.92rem + 0.55vw, 1.25rem);
-  line-height: 1.55;
-  font-weight: 500;
+  overflow: hidden;
+  color: var(--banner-fg, var(--text));
+  font-size: clamp(0.98rem, 0.9rem + 0.45vw, 1.1875rem);
+  line-height: 1.6;
+  letter-spacing: -0.01em;
+  font-weight: 450;
   text-align: center;
   hyphens: manual;
-  padding: clamp(28px, 7vw, 64px) clamp(18px, 5vw, 56px);
+  padding: clamp(26px, 5vw, 48px) clamp(20px, 5vw, 52px);
   margin-bottom: 24px;
   border-radius: 16px;
-  border: 1px solid color-mix(in srgb, var(--color-teal-600) 22%, var(--border));
+  border: 1px solid color-mix(in srgb, var(--color-teal-600) 20%, var(--border));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 60%, transparent),
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 12px 32px -18px color-mix(in srgb, var(--color-teal-600) 28%, transparent);
   /* Colour and decorative glow as SEPARATE longhands: an inline
      background-image (the optional photo) then replaces only the glow,
      never the base colour (the v0.2.3 shorthand trap). */
-  background-color: color-mix(in srgb, var(--color-teal-600) 9%, var(--surface));
+  background-color: var(--banner-bg, color-mix(in srgb, var(--color-teal-600) 7%, var(--surface)));
   background-image:
-    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--color-teal-600) 20%, transparent) 0%, transparent 60%),
-    radial-gradient(120% 140% at 100% 100%, color-mix(in srgb, var(--color-teal-600) 14%, transparent) 0%, transparent 55%);
+    radial-gradient(90% 130% at 0% 0%, color-mix(in srgb, var(--color-teal-600) 16%, transparent) 0%, transparent 62%),
+    radial-gradient(80% 120% at 100% 100%, color-mix(in srgb, var(--color-teal-600) 11%, transparent) 0%, transparent 58%);
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;
+}
+[data-theme="dark"] .landing-intro--banner {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 1px 2px rgba(0, 0, 0, 0.2),
+    0 14px 34px -18px rgba(0, 0, 0, 0.45);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .landing-intro--banner {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.07),
+      0 1px 2px rgba(0, 0, 0, 0.2),
+      0 14px 34px -18px rgba(0, 0, 0, 0.45);
+  }
+}
+/* Comfortable reading measure for plain-paragraph banners on wide screens. */
+p.landing-intro--banner {
+  text-wrap: balance;
+}
+/* Banner size presets */
+.landing-intro--banner-compact {
+  padding: clamp(18px, 3.2vw, 30px) clamp(18px, 4vw, 40px);
+}
+.landing-intro--banner-spacious {
+  padding: clamp(36px, 7.5vw, 76px) clamp(22px, 6vw, 64px);
+}
+/* Banner variants */
+.landing-intro--banner-subtle {
+  background-color: var(--banner-bg, var(--surface));
+  background-image: none;
+  border-color: var(--border);
+  border-top: 3px solid var(--color-teal-600);
+}
+.landing-intro--banner-subtle.landing-intro--left {
+  border-top: 1px solid var(--border);
+  border-left: 4px solid var(--color-teal-600);
+}
+.landing-intro--banner-solid {
+  color: var(--banner-fg, #ffffff);
+  border-color: color-mix(in srgb, var(--color-teal-600) 70%, #000000);
+  background-color: var(--banner-bg, var(--color-teal-600));
+  background-image:
+    radial-gradient(100% 130% at 0% 0%, rgba(255, 255, 255, 0.14) 0%, transparent 55%),
+    linear-gradient(135deg, color-mix(in srgb, var(--color-teal-600) 92%, #ffffff) 0%, color-mix(in srgb, var(--color-teal-600) 76%, #051814) 100%);
+}
+.landing-intro--banner-solid a:not(.landing-banner__cta) {
+  color: inherit;
+  text-decoration-color: rgba(255, 255, 255, 0.65);
+}
+/* Custom background supports both solid hex and linear-gradient(...) */
+.landing-intro--banner.has-custom-bg:not(.has-image) {
+  background:
+    radial-gradient(90% 130% at 88% 15%, rgba(255, 255, 255, 0.14) 0%, transparent 55%),
+    var(--banner-bg);
+  border-color: color-mix(in srgb, #000000 12%, transparent);
+}
+/* Structured banner inner hierarchy */
+.landing-banner__inner {
+  max-width: 100%;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.landing-intro--banner.landing-intro--left .landing-banner__inner {
+  align-items: stretch;
+}
+.landing-banner__topbar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+.landing-intro--banner.landing-intro--left .landing-banner__topbar {
+  justify-content: space-between;
+}
+.landing-banner__badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.landing-banner__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  color: var(--color-teal-700, var(--color-teal-600));
+  background: color-mix(in srgb, var(--color-teal-600) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-teal-600) 22%, transparent);
+}
+.landing-banner__eyebrow.is-secondary {
+  background: color-mix(in srgb, var(--color-teal-600) 22%, transparent);
+}
+[data-theme="dark"] .landing-banner__eyebrow {
+  color: var(--color-teal-400);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .landing-banner__eyebrow {
+    color: var(--color-teal-400);
+  }
+}
+.landing-intro--banner-solid .landing-banner__eyebrow {
+  color: inherit;
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+.landing-intro--banner-solid .landing-banner__eyebrow.is-secondary {
+  background: rgba(0, 0, 0, 0.24);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+/* Operator colours: the text colour may be light OR dark, so the badge
+   is tinted from it (currentColor) instead of assuming a dark ground.
+   Listed after the solid rules: an explicit colour wins over the variant. */
+.landing-intro--banner.has-custom-fg .landing-banner__eyebrow {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+}
+.landing-intro--banner.has-custom-fg .landing-banner__eyebrow.is-secondary {
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+}
+.landing-banner__top-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 15px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1;
+  text-decoration: none !important;
+  color: #18181b !important;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.22);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+.landing-banner__top-link:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px -4px rgba(0, 0, 0, 0.28);
+  color: #18181b !important;
+}
+.landing-banner__main {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px 32px;
+}
+.landing-intro--banner.landing-intro--left .landing-banner__main {
+  justify-content: space-between;
+}
+.landing-banner__copy {
+  max-width: 68ch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.landing-banner__logo-wrap {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.landing-banner__logo {
+  max-height: 112px;
+  width: auto;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.18));
+}
+@media (max-width: 640px) {
+  .landing-banner__main {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .landing-banner__logo {
+    max-height: 76px;
+  }
+}
+.landing-banner__title {
+  margin: 0;
+  font-size: clamp(1.6rem, 1.25rem + 1.65vw, 2.45rem);
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  color: inherit;
+  text-wrap: balance;
+}
+.landing-banner__body {
+  margin: 0;
+  font-size: clamp(0.95rem, 0.9rem + 0.32vw, 1.12rem);
+  line-height: 1.58;
+  font-weight: 400;
+  color: inherit;
+  opacity: 0.92;
+}
+.landing-banner__bottom {
+  width: 100%;
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+.landing-intro--banner.landing-intro--left .landing-banner__bottom {
+  justify-content: flex-start;
+}
+.landing-banner__quick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.landing-banner__quick-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  opacity: 0.85;
+}
+.landing-banner__quick-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.landing-banner__chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.1;
+  text-decoration: none !important;
+  cursor: pointer;
+  color: inherit !important;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  transition: background 0.14s ease, transform 0.12s ease;
+}
+.landing-banner__chip:hover {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  transform: translateY(-1px);
+}
+.landing-banner__cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 20px;
+  border-radius: 999px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none !important;
+  color: #ffffff !important;
+  background: var(--color-teal-600);
+  box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--color-teal-600) 45%, transparent);
+  transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease;
+}
+.landing-banner__cta:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  color: #ffffff !important;
+}
+.landing-intro--banner-solid .landing-banner__cta {
+  background: #ffffff;
+  color: #18181b !important;
+  box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.28);
+}
+.landing-intro--banner-solid .landing-banner__cta:hover {
+  color: #18181b !important;
+}
+/* Operator colours: the button is the inverse of the banner — filled
+   with the text colour, labelled with the colour that reads on it
+   (`--banner-on-fg`, computed with the text colour). */
+.landing-intro--banner.has-on-fg .landing-banner__cta,
+.landing-intro--banner.has-on-fg .landing-banner__cta:hover {
+  background: var(--banner-fg);
+  color: var(--banner-on-fg) !important;
+  box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.28);
 }
 /* With a photo: a wash of the page background over it, so the theme's
    text colour stays readable — light wash in light, dark in dark. */
@@ -2540,7 +2850,18 @@ input[type="color"].cover-swatch::-webkit-color-swatch { border: 0; border-radiu
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  background: color-mix(in srgb, var(--bg) 74%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg) 70%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 82%, transparent) 100%
+  );
+}
+.landing-intro--banner-solid.has-image::before {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-teal-600) 78%, transparent) 0%,
+    color-mix(in srgb, #051814 74%, transparent) 100%
+  );
 }
 .landing-intro--center { text-align: center; hyphens: manual; }
 .landing-intro--banner.landing-intro--left { text-align: left; }
@@ -2879,20 +3200,64 @@ input[type="color"].cover-swatch::-webkit-color-swatch { border: 0; border-radiu
 .landing-preview-intro.is-banner {
   position: relative;
   isolation: isolate;
-  color: var(--text);
-  font-size: 11.5px;
-  font-weight: 500;
+  overflow: hidden;
+  color: var(--banner-fg, var(--text));
+  font-size: 11px;
+  line-height: 1.45;
+  font-weight: 450;
   text-align: center;
-  padding: 14px 10px;
-  border-radius: 7px;
-  border: 0.5px solid color-mix(in srgb, var(--pv-accent, #0f6e56) 22%, var(--border));
-  background-color: color-mix(in srgb, var(--pv-accent, #0f6e56) 9%, var(--surface));
+  padding: 14px 12px;
+  border-radius: 8px;
+  border: 0.5px solid color-mix(in srgb, var(--pv-accent, #0f6e56) 20%, var(--border));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 4px 12px -8px color-mix(in srgb, var(--pv-accent, #0f6e56) 30%, transparent);
+  background-color: var(--banner-bg, color-mix(in srgb, var(--pv-accent, #0f6e56) 7%, var(--surface)));
   background-image:
-    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--pv-accent, #0f6e56) 20%, transparent) 0%, transparent 60%),
-    radial-gradient(120% 140% at 100% 100%, color-mix(in srgb, var(--pv-accent, #0f6e56) 14%, transparent) 0%, transparent 55%);
+    radial-gradient(90% 130% at 0% 0%, color-mix(in srgb, var(--pv-accent, #0f6e56) 16%, transparent) 0%, transparent 62%),
+    radial-gradient(80% 120% at 100% 100%, color-mix(in srgb, var(--pv-accent, #0f6e56) 11%, transparent) 0%, transparent 58%);
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;
+}
+.landing-preview-intro.is-banner.is-compact { padding: 9px 10px; }
+.landing-preview-intro.is-banner.is-spacious { padding: 20px 14px; }
+.landing-preview-intro.is-banner.is-subtle {
+  background-color: var(--banner-bg, var(--surface));
+  background-image: none;
+  border-color: var(--border);
+  border-top: 2px solid var(--pv-accent, #0f6e56);
+}
+.landing-preview-intro.is-banner.is-subtle.is-left {
+  border-top: 0.5px solid var(--border);
+  border-left: 3px solid var(--pv-accent, #0f6e56);
+}
+.landing-preview-intro.is-banner.is-solid {
+  color: var(--banner-fg, #ffffff);
+  border-color: color-mix(in srgb, var(--pv-accent, #0f6e56) 70%, #000000);
+  background-color: var(--banner-bg, var(--pv-accent, #0f6e56));
+  background-image: linear-gradient(135deg, color-mix(in srgb, var(--pv-accent, #0f6e56) 92%, #ffffff) 0%, color-mix(in srgb, var(--pv-accent, #0f6e56) 76%, #051814) 100%);
+}
+.landing-preview-intro.is-banner.has-custom-bg:not(.has-image) {
+  background: radial-gradient(90% 130% at 88% 15%, rgba(255, 255, 255, 0.14) 0%, transparent 55%), var(--banner-bg);
+}
+.landing-preview-banner-topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-bottom: 5px;
+}
+.landing-preview-banner-toplink {
+  font-size: 7.5px; font-weight: 700; padding: 2px 6px; border-radius: 999px;
+  background: #ffffff; color: #18181b; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16);
+}
+.landing-preview-banner-main {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.landing-preview-banner-logo {
+  max-height: 36px; width: auto; object-fit: contain; flex: none;
+}
+.landing-preview-banner-chips {
+  display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; align-items: center;
+}
+.landing-preview-banner-chip {
+  font-size: 7.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
+  border: 0.5px solid color-mix(in srgb, currentColor 30%, transparent);
 }
 .landing-preview-intro.is-banner.is-left { text-align: left; }
 .landing-preview-intro.is-banner.has-image::before {
@@ -2902,6 +3267,58 @@ input[type="color"].cover-swatch::-webkit-color-swatch { border: 0; border-radiu
   z-index: -1;
   border-radius: inherit;
   background: color-mix(in srgb, var(--bg) 74%, transparent);
+}
+.landing-preview-banner-eyebrow {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+  color: var(--pv-accent, #0f6e56);
+  background: color-mix(in srgb, var(--pv-accent, #0f6e56) 14%, transparent);
+}
+.is-solid .landing-preview-banner-eyebrow {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.18);
+}
+.has-custom-fg .landing-preview-banner-eyebrow {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.landing-preview-banner-title {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+  margin-bottom: 3px;
+}
+.landing-preview-banner-cta {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 600;
+  color: #ffffff;
+  background: var(--pv-accent, #0f6e56);
+}
+.is-solid .landing-preview-banner-cta {
+  background: #ffffff;
+  color: var(--pv-accent, #0f6e56);
+}
+.has-on-fg .landing-preview-banner-cta {
+  background: var(--banner-fg);
+  color: var(--banner-on-fg);
+}
+/* Solid over a photo: the accent wash of the portal, not the page one. */
+.landing-preview-intro.is-banner.is-solid.has-image::before {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--pv-accent, #0f6e56) 78%, transparent) 0%,
+    color-mix(in srgb, #051814 74%, transparent) 100%
+  );
 }
 /* Preview search pill + accent-tinted mock cards (design handoff #623):
  * makes the live portal preview read like the real catalogue instead of

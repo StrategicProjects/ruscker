@@ -675,7 +675,7 @@ async fn intro_banner_direct_customization_renders_variants_and_structure() {
     assert!(body.contains("landing-banner__logo"));
     assert!(body.contains("/assets/img/brasao.png"));
     assert!(body.contains("Hub SEPLAG Digital"));
-    assert!(body.contains("@click=\"search = 'Recife'\""));
+    assert!(body.contains("data-quick-search=\"Recife\""));
     assert!(body.contains("href=\"https://example.com\""));
 
     // Unsafe CTA URL scheme must be dropped.

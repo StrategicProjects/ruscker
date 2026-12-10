@@ -96,7 +96,7 @@
       x-data="ruscker.landing()" x-cloak>
 
   {% if has_banner_extras %}
-    <section class="landing-intro{{ intro_class }}"{% if !intro_inline_style.is_empty() %} style="{{ intro_inline_style }}"{% endif %}>
+    <section class="landing-intro{{ intro_class }}"{% if !intro_bg_url.is_empty() || !intro_banner_vars.is_empty() %} style="{% if !intro_bg_url.is_empty() %}background-image:url('{{ intro_bg_url }}'){% endif %}{{ intro_banner_vars }}"{% endif %}>
       <div class="landing-banner__inner{% if !intro_logo_url.is_empty() %} has-logo{% endif %}">
         {% if !intro_eyebrows.is_empty() || (!intro_top_link_label.is_empty() && !intro_top_link_url.is_empty()) %}
           <div class="landing-banner__topbar">
@@ -144,7 +144,7 @@
                     {% if !item.url.is_empty() %}
                       <a class="landing-banner__chip" href="{{ item.url }}">{{ item.label }}</a>
                     {% else %}
-                      <button type="button" class="landing-banner__chip" @click="search = '{{ item.label }}'">{{ item.label }}</button>
+                      <button type="button" class="landing-banner__chip" data-quick-search="{{ item.label }}" @click="search = $el.dataset.quickSearch">{{ item.label }}</button>
                     {% endif %}
                   {% endfor %}
                 </div>
@@ -166,7 +166,7 @@
        `text` style (byte-identical markup), else `--banner`/`--card` +
        alignment. Only the banner image URL / custom banner color tokens
        go inline; theme-aware colours live in input.css. #}
-    <p class="landing-intro{{ intro_class }}"{% if !intro_inline_style.is_empty() %} style="{{ intro_inline_style }}"{% endif %}>
+    <p class="landing-intro{{ intro_class }}"{% if !intro_bg_url.is_empty() || !intro_banner_vars.is_empty() %} style="{% if !intro_bg_url.is_empty() %}background-image:url('{{ intro_bg_url }}'){% endif %}{{ intro_banner_vars }}"{% endif %}>
       {{ intro|safe }}
     </p>
   {% endif %}

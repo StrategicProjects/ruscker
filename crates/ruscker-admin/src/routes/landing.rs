@@ -82,10 +82,12 @@ struct LandingPage<'a> {
     /// the default `text` style, so that markup stays byte-identical to
     /// the pre-#1065 paragraph. See [`intro_classes`].
     intro_class: String,
-    /// Inline `style` attribute value for the intro/banner (background image
-    /// URL and/or custom `--banner-bg` / `--banner-fg` tokens). Empty ⇒ no
-    /// `style` attribute emitted.
-    intro_inline_style: String,
+    /// Banner background image URL (#1065), mount-prefixed and percent-encoded.
+    /// Kept separate from `intro_banner_vars` so the template's literal `'...'`
+    /// around `url('{{ intro_bg_url }}')` is not HTML-escaped by Askama.
+    intro_bg_url: String,
+    /// Optional `--banner-bg` / `--banner-fg` CSS custom properties.
+    intro_banner_vars: String,
     /// Optional structured banner content (only populated when `intro_style == "banner"`).
     intro_eyebrows: Vec<String>,
     intro_title: String,
@@ -515,18 +517,21 @@ async fn index(
     } else {
         None
     };
-    let intro_inline_style = if intro_style == "banner" {
+    let intro_banner_vars = if intro_style == "banner" {
         let mut parts = Vec::new();
-        if !intro_bg_url.is_empty() {
-            parts.push(format!("background-image:url('{intro_bg_url}')"));
-        }
         if let Some(bg) = &banner_bg_color {
             parts.push(format!("--banner-bg:{bg}"));
         }
         if let Some(fg) = &banner_text_color {
             parts.push(format!("--banner-fg:{fg}"));
         }
-        parts.join(";")
+        if parts.is_empty() {
+            String::new()
+        } else if !intro_bg_url.is_empty() {
+            format!(";{}", parts.join(";"))
+        } else {
+            parts.join(";")
+        }
     } else {
         String::new()
     };
@@ -771,7 +776,8 @@ async fn index(
         subjects,
         intro: crate::markdown::render_inline(&intro),
         intro_class,
-        intro_inline_style,
+        intro_bg_url,
+        intro_banner_vars,
         intro_eyebrows,
         intro_title,
         intro_cta_label,

@@ -9,6 +9,35 @@ the [GitHub releases page](https://github.com/StrategicProjects/ruscker/releases
 
 ---
 
+## v0.2.62 — 2026-12-10
+
+- **A hero banner without custom HTML.** With the **Banner** intro
+  style, **Appearance → Content** now builds the whole band: a look
+  (accent, subtle or solid) and spacing, a background colour or
+  two-colour gradient, a headline, badges above it, an action button
+  (`#catalog` scrolls to the apps), a link at the top right, an emblem
+  from the Media library and **quick-access chips** — a chip without a
+  link fills the catalog search with its label, a chip with one opens
+  it. The live preview shows all of it. The same settings exist as
+  `intro-*` keys in `landing-customization` (see
+  [Configuration](./configuration.md)). Contributed by Hugo Medeiros.
+- **Readable in both themes.** A custom background is one value for the
+  light and the dark theme, so when the text colour is left empty the
+  portal picks near-black or white, whichever reads on it.
+- The default banner is a little more compact (less padding, slightly
+  smaller type) and has a soft shadow. A portal that does not use the
+  new options is otherwise unchanged.
+- Media knows the banner emblem: renaming the image moves the
+  reference, deleting it clears it, and it shows as in use.
+
+- Dependencies updated for published advisories: `serde_json` 1.0.157,
+  `cookie` 0.18.3 and `url` 2.5.9.
+
+**Database migration:** this release adds columns to the portal
+appearance (migrations 0047 and 0048). `ruscker-update` holds it unless
+run with `--allow-migrations`; installing the package by hand migrates
+on start, as usual.
+
 ## v0.2.61 — 2026-11-20
 
 - **Import many images at once.** The Media page has an **Import ZIP**

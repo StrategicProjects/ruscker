@@ -77,7 +77,7 @@ what's next.
   media library (built-in logos, uploads, drag-and-drop, "in use"
   badges), an encrypted credentials store (AES literal or `${VAR}`
   env-ref, resolved only at pull time), a landing-page editor (colors,
-  intros, SEO, social meta, analytics, custom HTML blocks, header/footer
+  intros and a hero banner, SEO, social meta, analytics, custom HTML blocks, header/footer
   logos with alignment and links), audit log, **user accounts with
   Viewer / Editor / Admin roles** and group-scoped Editor delegation, and a
   live monitoring dashboard (CPU/memory, live-follow logs, stop/restart).

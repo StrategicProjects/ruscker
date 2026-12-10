@@ -1773,12 +1773,15 @@ window.ruscker.landingForm = (initial, logoImages) => ({
   // is none to judge from.
   contrastText(css) {
     const hex = [];
+    let translucent = false;
     (css || '').replace(/#([0-9a-fA-F]+)/g, (_, h) => {
+      if (h.length === 4 && h[3].toLowerCase() !== 'f') translucent = true;
+      if (h.length === 8 && h.slice(6).toLowerCase() !== 'ff') translucent = true;
       if (h.length === 3 || h.length === 4) hex.push([0, 1, 2].map(i => parseInt(h[i] + h[i], 16)));
       else if (h.length === 6 || h.length === 8) hex.push([0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)));
       return '';
     });
-    if (!hex.length) return '';
+    if (!hex.length || translucent) return '';
     const ch = v => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
     const lum = c => 0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2]);
     const l = hex.map(lum).reduce((a, b) => a + b, 0) / hex.length;
@@ -1787,10 +1790,19 @@ window.ruscker.landingForm = (initial, logoImages) => ({
   },
   // Effective banner text colour: the explicit one, else the readable
   // one for a custom background, else '' (the theme's).
+  // Mirror of the server's `sanitize_css_color`: a value with any other
+  // character is ignored by the portal, so the preview ignores it too
+  // (and nothing typed or imported can add declarations to the style).
+  cssColor(v) {
+    const t = (v || '').trim();
+    return /^[A-Za-z0-9#(),%. -]+$/.test(t) ? t : '';
+  },
   pvBannerFg() {
-    const fg = (this.form.intro_text_color || '').trim();
+    const fg = this.cssColor(this.form.intro_text_color);
     if (fg) return fg;
-    return this.contrastText((this.form.intro_bg_color || '').trim());
+    // Over a photo the theme's text colour stays (see the server).
+    if (this.form.intro_image) return '';
+    return this.contrastText(this.cssColor(this.form.intro_bg_color));
   },
   pvEyebrows() {
     return (this.form.intro_eyebrow || '').split('|').map(s => s.trim()).filter(Boolean);
@@ -1823,8 +1835,9 @@ window.ruscker.landingForm = (initial, logoImages) => ({
       const bs = this.pvBannerSize();
       if (bs === 'compact') c.push('is-compact');
       if (bs === 'spacious') c.push('is-spacious');
-      if ((this.form.intro_bg_color || '').trim()) c.push('has-custom-bg');
+      if (this.cssColor(this.form.intro_bg_color)) c.push('has-custom-bg');
       if (this.pvBannerFg()) c.push('has-custom-fg');
+      if (this.contrastText(this.pvBannerFg())) c.push('has-on-fg');
     } else if (style === 'card') {
       c.push('is-card');
       if (this.pvIntroAlign() === 'center') c.push('is-center');
@@ -1838,9 +1851,8 @@ window.ruscker.landingForm = (initial, logoImages) => ({
       const url = this.assetUrl('/assets/img/' + encodeURIComponent(this.form.intro_image));
       parts.push("background-image:url('" + url + "')");
     }
-    if ((this.form.intro_bg_color || '').trim()) {
-      parts.push('--banner-bg:' + this.form.intro_bg_color.trim());
-    }
+    const bg = this.cssColor(this.form.intro_bg_color);
+    if (bg) parts.push('--banner-bg:' + bg);
     const fg = this.pvBannerFg();
     if (fg) {
       parts.push('--banner-fg:' + fg);

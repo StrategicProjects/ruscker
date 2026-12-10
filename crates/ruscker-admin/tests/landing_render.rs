@@ -717,6 +717,7 @@ async fn intro_banner_custom_background_gets_a_readable_text_colour() {
     .await;
     assert!(light.contains("--banner-bg:#fef3c7;--banner-fg:#18181b;--banner-on-fg:#ffffff"));
     assert!(light.contains("has-custom-fg"));
+    assert!(light.contains("has-on-fg"));
 
     let dark = render_yaml(&intro_yaml(
         "    intro-style: banner\n    intro-bg-color: \"#0f172a\"\n",
@@ -730,6 +731,32 @@ async fn intro_banner_custom_background_gets_a_readable_text_colour() {
     ))
     .await;
     assert!(explicit.contains("--banner-fg:#7c2d12"));
+
+    // A text colour we cannot judge: the button keeps its own colours
+    // instead of a guessed label on the text colour.
+    let named = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-text-color: black\n",
+    ))
+    .await;
+    assert!(named.contains("--banner-fg:black"));
+    assert!(!named.contains("--banner-on-fg"));
+    assert!(!named.contains("has-on-fg"));
+
+    // Over a photo the wash follows the theme, so the text does too.
+    let photo = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-bg-color: \"#000000\"\n    intro-image: hero.webp\n",
+    ))
+    .await;
+    assert!(photo.contains("--banner-bg:#000000"));
+    assert!(!photo.contains("--banner-fg"));
+
+    // Not a colour: dropped whole, nothing reaches the style attribute.
+    let inject = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-bg-color: \"#fff;position:fixed;inset:0\"\n",
+    ))
+    .await;
+    assert!(!inject.contains("position:fixed"));
+    assert!(!inject.contains("--banner-"));
 
     // No colours set: nothing inline, the stylesheet's theme colours apply.
     let plain = render_yaml(&intro_yaml("    intro-style: banner\n")).await;

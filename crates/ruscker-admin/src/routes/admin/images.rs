@@ -263,6 +263,10 @@ async fn render_index(
         if let Some(f) = lc.effective_login_image() {
             refs.push_str(&format!("/assets/img/{f}\n"));
         }
+        // And the banner's side emblem (#1129).
+        if let Some(f) = lc.effective_intro_logo() {
+            refs.push_str(&format!("/assets/img/{f}\n"));
+        }
     }
     // SSO client logos (#1080) store a bare filename too.
     if let Ok(clients) = db::oidc_clients::list_all(pool).await {
@@ -771,6 +775,10 @@ async fn rename(
                 lc.login_image = Some(new.clone());
                 touched = true;
             }
+            if lc.effective_intro_logo() == Some(old.as_str()) {
+                lc.intro_logo = Some(new.clone());
+                touched = true;
+            }
             touched.then_some(lc)
         }
         Err(err) => {
@@ -881,6 +889,10 @@ async fn delete(
             }
             if lc.effective_login_image() == Some(filename.as_str()) {
                 lc.login_image = None;
+                touched = true;
+            }
+            if lc.effective_intro_logo() == Some(filename.as_str()) {
+                lc.intro_logo = None;
                 touched = true;
             }
             touched.then_some(lc)

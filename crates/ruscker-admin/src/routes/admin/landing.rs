@@ -544,18 +544,13 @@ async fn reset_appearance(
     lc.intro_style = None;
     lc.intro_align = None;
     lc.intro_image = None;
-    lc.intro_eyebrow = None;
-    lc.intro_title = None;
-    lc.intro_cta_label = None;
-    lc.intro_cta_url = None;
+    // Of the banner (#1129) only the LOOK is reset. Its headline, badges,
+    // button, top link, emblem and chips are content, which this action
+    // promises to keep ("Titles, logos, texts … are kept").
     lc.intro_banner_theme = None;
     lc.intro_banner_size = None;
     lc.intro_bg_color = None;
     lc.intro_text_color = None;
-    lc.intro_logo = None;
-    lc.intro_top_link_label = None;
-    lc.intro_top_link_url = None;
-    lc.intro_quick_links = Vec::new();
     lc.login_layout = None;
     lc.login_image = None;
     lc.logo_mode = None;

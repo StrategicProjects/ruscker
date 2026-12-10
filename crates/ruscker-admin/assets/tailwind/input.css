@@ -2836,10 +2836,10 @@ p.landing-intro--banner {
 /* Operator colours: the button is the inverse of the banner — filled
    with the text colour, labelled with the colour that reads on it
    (`--banner-on-fg`, computed with the text colour). */
-.landing-intro--banner.has-custom-fg .landing-banner__cta,
-.landing-intro--banner.has-custom-fg .landing-banner__cta:hover {
+.landing-intro--banner.has-on-fg .landing-banner__cta,
+.landing-intro--banner.has-on-fg .landing-banner__cta:hover {
   background: var(--banner-fg);
-  color: var(--banner-on-fg, #18181b) !important;
+  color: var(--banner-on-fg) !important;
   box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.28);
 }
 /* With a photo: a wash of the page background over it, so the theme's
@@ -3308,9 +3308,17 @@ p.landing-intro--banner {
   background: #ffffff;
   color: var(--pv-accent, #0f6e56);
 }
-.has-custom-fg .landing-preview-banner-cta {
+.has-on-fg .landing-preview-banner-cta {
   background: var(--banner-fg);
-  color: var(--banner-on-fg, #18181b);
+  color: var(--banner-on-fg);
+}
+/* Solid over a photo: the accent wash of the portal, not the page one. */
+.landing-preview-intro.is-banner.is-solid.has-image::before {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--pv-accent, #0f6e56) 78%, transparent) 0%,
+    color-mix(in srgb, #051814 74%, transparent) 100%
+  );
 }
 /* Preview search pill + accent-tinted mock cards (design handoff #623):
  * makes the live portal preview read like the real catalogue instead of

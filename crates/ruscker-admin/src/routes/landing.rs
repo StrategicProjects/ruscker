@@ -52,6 +52,19 @@ pub fn routes() -> Router<AppState> {
         .route("/", get(index))
 }
 
+/// The `banner` options that only add CSS classes (#1129): its variant
+/// and size, and which operator colours are in effect.
+#[derive(Default)]
+struct BannerLook<'a> {
+    theme: &'a str,
+    size: &'a str,
+    has_custom_bg: bool,
+    /// A text colour is in effect, explicit or chosen from the background.
+    has_custom_fg: bool,
+    /// …and the colour that reads on it is known (see `contrast_text`).
+    has_on_fg: bool,
+}
+
 struct BannerQuickLink {
     label: String,
     url: String,
@@ -517,16 +530,25 @@ async fn index(
     // cannot stay on the theme's colour: a light background would get the
     // dark theme's light text. Without an explicit text colour, pick the
     // readable one from the background itself.
+    //
+    // Not over a photo, though: there the image and its theme-following
+    // wash are what is painted, not the colour, and the theme's own text
+    // colour is the one made to read on that wash.
     let banner_text_color = is_banner
         .then(|| {
             sanitize_css_color(&lc.intro_text_color).or_else(|| {
                 banner_bg_color
                     .as_deref()
+                    .filter(|_| intro_bg_url.is_empty())
                     .and_then(contrast_text)
                     .map(str::to_string)
             })
         })
         .flatten();
+    // The colour that reads ON the text colour (the action button is
+    // filled with the text colour). Unknown for a text colour we cannot
+    // judge (`rgb(…)`, a named one): then the button keeps its own look.
+    let banner_on_fg = banner_text_color.as_deref().and_then(contrast_text);
     let intro_banner_vars = {
         let mut parts = Vec::new();
         if let Some(bg) = &banner_bg_color {
@@ -534,8 +556,7 @@ async fn index(
         }
         if let Some(fg) = &banner_text_color {
             parts.push(format!("--banner-fg:{fg}"));
-            // What sits ON the text colour (the action button's label).
-            if let Some(on_fg) = contrast_text(fg) {
+            if let Some(on_fg) = banner_on_fg {
                 parts.push(format!("--banner-on-fg:{on_fg}"));
             }
         }
@@ -598,10 +619,13 @@ async fn index(
         intro_style,
         lc.effective_intro_align(),
         !intro_bg_url.is_empty(),
-        lc.effective_intro_banner_theme(),
-        lc.effective_intro_banner_size(),
-        banner_bg_color.is_some(),
-        banner_text_color.is_some(),
+        BannerLook {
+            theme: lc.effective_intro_banner_theme(),
+            size: lc.effective_intro_banner_size(),
+            has_custom_bg: banner_bg_color.is_some(),
+            has_custom_fg: banner_text_color.is_some(),
+            has_on_fg: banner_on_fg.is_some(),
+        },
     );
 
     // SEO: explicit overrides win; otherwise sensible fallbacks
@@ -868,15 +892,14 @@ async fn index(
 /// - `banner` ⇒ `--banner` (centred by default in CSS), plus `--left`
 ///   when left-aligned and `has-image` when a background image is set
 ///   (which switches on the readability overlay).
-fn intro_classes(
-    style: &str,
-    align: &str,
-    has_image: bool,
-    banner_theme: &str,
-    banner_size: &str,
-    has_custom_bg: bool,
-    has_custom_fg: bool,
-) -> String {
+fn intro_classes(style: &str, align: &str, has_image: bool, look: BannerLook<'_>) -> String {
+    let BannerLook {
+        theme: banner_theme,
+        size: banner_size,
+        has_custom_bg,
+        has_custom_fg,
+        has_on_fg,
+    } = look;
     let mut c = String::new();
     match style {
         "banner" => {
@@ -902,6 +925,11 @@ fn intro_classes(
             }
             if has_custom_fg {
                 c.push_str(" has-custom-fg");
+            }
+            // Only with a known label colour does the action button
+            // take the banner's colours.
+            if has_on_fg {
+                c.push_str(" has-on-fg");
             }
         }
         "card" => {
@@ -994,8 +1022,16 @@ fn analytics_provider_snippet(provider: &str, key: &str) -> Option<(String, Stri
 /// A banner link as written in the page: a site-relative `/path` gets
 /// the mount prefix (so it works when Ruscker is served under a
 /// subpath); absolute URLs and `#anchors` go out as they are.
+///
+/// A path that already carries the prefix (copied from the address bar of
+/// the deployed portal, `/box/app/demo/`) is left alone instead of
+/// becoming `/box/box/…`.
 fn banner_href(base_path: &str, url: &str) -> String {
-    if url.starts_with('/') {
+    let already_prefixed = !base_path.is_empty()
+        && url
+            .strip_prefix(base_path)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']));
+    if url.starts_with('/') && !already_prefixed {
         format!("{base_path}{url}")
     } else {
         url.to_string()
@@ -1005,14 +1041,16 @@ fn banner_href(base_path: &str, url: &str) -> String {
 /// The text colour that reads on `css` — near-black or white — judged
 /// from the hex colours in it (one colour, or the stops of a gradient,
 /// averaged). `None` when it holds no hex colour (`rgb(…)`, a named
-/// colour): then the caller keeps the theme's text colour.
+/// colour) or a translucent one (`#0000`, `#11223380`): what shows
+/// through is the page, which changes with the theme. Then the caller
+/// keeps the theme's text colour.
 ///
 /// The cut is the WCAG contrast ratio: whichever of the two candidates
 /// contrasts more with the background's relative luminance.
 fn contrast_text(css: &str) -> Option<&'static str> {
     const DARK: &str = "#18181b";
     const LIGHT: &str = "#ffffff";
-    let stops = hex_colors(css);
+    let stops = hex_colors(css)?;
     if stops.is_empty() {
         return None;
     }
@@ -1024,8 +1062,8 @@ fn contrast_text(css: &str) -> Option<&'static str> {
 }
 
 /// Every `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` in a CSS value, as
-/// `(r, g, b)` (alpha ignored).
-fn hex_colors(css: &str) -> Vec<(u8, u8, u8)> {
+/// `(r, g, b)`. `None` when any of them is not fully opaque.
+fn hex_colors(css: &str) -> Option<Vec<(u8, u8, u8)>> {
     let mut out = Vec::new();
     for chunk in css.split('#').skip(1) {
         let digits: Vec<u8> = chunk
@@ -1033,6 +1071,14 @@ fn hex_colors(css: &str) -> Vec<(u8, u8, u8)> {
             .take_while(char::is_ascii_hexdigit)
             .filter_map(|c| c.to_digit(16).map(|d| d as u8))
             .collect();
+        let opaque = match digits.len() {
+            4 => digits[3] == 15,
+            8 => digits[6] == 15 && digits[7] == 15,
+            _ => true,
+        };
+        if !opaque {
+            return None;
+        }
         match digits.len() {
             3 | 4 => out.push((digits[0] * 17, digits[1] * 17, digits[2] * 17)),
             6 | 8 => out.push((
@@ -1043,7 +1089,7 @@ fn hex_colors(css: &str) -> Vec<(u8, u8, u8)> {
             _ => {}
         }
     }
-    out
+    Some(out)
 }
 
 /// WCAG relative luminance of an sRGB colour, 0 (black) to 1 (white).
@@ -1274,7 +1320,14 @@ mod sanitize_tests {
         // No hex colour to judge from: the caller keeps the theme's text.
         assert_eq!(contrast_text("rgb(15, 110, 86)"), None);
         assert_eq!(contrast_text("teal"), None);
-        assert_eq!(hex_colors("#abc, #11223344 and #12 #zzz"), vec![(170, 187, 204), (17, 34, 51)]);
+        assert_eq!(
+            hex_colors("#abc, #112233ff and #12 #zzz"),
+            Some(vec![(170, 187, 204), (17, 34, 51)])
+        );
+        // Translucent: the page shows through, so there is no one answer.
+        assert_eq!(contrast_text("#0000"), None);
+        assert_eq!(contrast_text("linear-gradient(90deg, #000 0%, #00000080 100%)"), None);
+        assert_eq!(contrast_text("#000f"), Some("#ffffff"));
     }
 
     #[test]
@@ -1282,6 +1335,10 @@ mod sanitize_tests {
         assert_eq!(banner_href("/box", "/docs"), "/box/docs");
         assert_eq!(banner_href("", "/docs"), "/docs");
         assert_eq!(banner_href("/box", "#catalog"), "#catalog");
+        // Already carrying the prefix: not doubled. A mere look-alike is.
+        assert_eq!(banner_href("/box", "/box/app/demo/"), "/box/app/demo/");
+        assert_eq!(banner_href("/box", "/box"), "/box");
+        assert_eq!(banner_href("/box", "/boxes"), "/box/boxes");
         assert_eq!(banner_href("/box", "https://example.org/x"), "https://example.org/x");
     }
 

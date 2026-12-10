@@ -1095,10 +1095,12 @@ impl LandingCustomization {
 
 /// Validates a banner CTA URL: permits `https://`, `http://`, single-leading-slash
 /// relative paths (`/…`), or in-page anchors (`#…`), rejecting `javascript:`,
-/// `data:`, protocol-relative `//…`, and control characters.
+/// `data:`, protocol-relative `//…`, and control characters. A backslash
+/// is refused anywhere: browsers read `\` as `/`, so `/\host` would be the
+/// protocol-relative form again.
 pub fn is_safe_cta_url(raw: &str) -> bool {
     let s = raw.trim();
-    if s.is_empty() || s.chars().any(|c| c.is_control()) {
+    if s.is_empty() || s.chars().any(|c| c.is_control() || c == '\\') {
         return false;
     }
     if s.starts_with("https://") || s.starts_with("http://") {
@@ -2728,6 +2730,8 @@ proxy:
             "//evil.example",
             "evil.example",
             "mailto:a@example.org",
+            "/\\evil.example/path",
+            "https://example.org\\@evil.example",
             "/a\nb",
         ] {
             assert!(!is_safe_cta_url(bad), "should refuse {bad:?}");

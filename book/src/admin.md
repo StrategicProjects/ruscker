@@ -570,8 +570,13 @@ blocks:
   the catalog search with its label, a chip with one opens it. A custom
   background is the same in the light and dark themes, so when the text
   colour is left empty Ruscker picks near-black or white, whichever
-  reads on it. The YAML keys are in
-  [Configuration](./configuration.md).
+  reads on it (over a background photo the theme's own text colour
+  stays, since the wash over the photo follows the theme). **Restore
+  defaults** resets the banner's look and keeps what you wrote in it.
+  The YAML keys are in [Configuration](./configuration.md).
+
+  ![A hero banner on the portal: two badges, a headline, the intro text, an action button, three quick-access chips and a link at the top right, over a dark blue gradient.](images/landing-banner.png)
+
 - **SEO & sharing** — page title, meta description, `og:image`, with a
   live Google-style **search-result preview** that updates as you type.
   The landing `<head>` emits `description` + `og:*` + `twitter:card`.

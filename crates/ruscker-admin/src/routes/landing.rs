@@ -507,35 +507,46 @@ async fn index(
     } else {
         String::new()
     };
-    let banner_bg_color = if intro_style == "banner" {
-        sanitize_css_color(&lc.intro_bg_color)
-    } else {
-        None
-    };
-    let banner_text_color = if intro_style == "banner" {
-        sanitize_css_color(&lc.intro_text_color)
-    } else {
-        None
-    };
-    let intro_banner_vars = if intro_style == "banner" {
+    // Structured banner content (#1129). Everything below is empty unless
+    // the style is `banner`, so the other styles render as before.
+    let is_banner = intro_style == "banner";
+    let banner_bg_color = is_banner
+        .then(|| sanitize_css_color(&lc.intro_bg_color))
+        .flatten();
+    // The custom background is ONE value for both themes, so the text
+    // cannot stay on the theme's colour: a light background would get the
+    // dark theme's light text. Without an explicit text colour, pick the
+    // readable one from the background itself.
+    let banner_text_color = is_banner
+        .then(|| {
+            sanitize_css_color(&lc.intro_text_color).or_else(|| {
+                banner_bg_color
+                    .as_deref()
+                    .and_then(contrast_text)
+                    .map(str::to_string)
+            })
+        })
+        .flatten();
+    let intro_banner_vars = {
         let mut parts = Vec::new();
         if let Some(bg) = &banner_bg_color {
             parts.push(format!("--banner-bg:{bg}"));
         }
         if let Some(fg) = &banner_text_color {
             parts.push(format!("--banner-fg:{fg}"));
+            // What sits ON the text colour (the action button's label).
+            if let Some(on_fg) = contrast_text(fg) {
+                parts.push(format!("--banner-on-fg:{on_fg}"));
+            }
         }
-        if parts.is_empty() {
-            String::new()
-        } else if !intro_bg_url.is_empty() {
-            format!(";{}", parts.join(";"))
-        } else {
-            parts.join(";")
+        match (parts.is_empty(), intro_bg_url.is_empty()) {
+            (true, _) => String::new(),
+            // After the inline `background-image:url(…)`.
+            (false, false) => format!(";{}", parts.join(";")),
+            (false, true) => parts.join(";"),
         }
-    } else {
-        String::new()
     };
-    let intro_eyebrows: Vec<String> = if intro_style == "banner" {
+    let intro_eyebrows: Vec<String> = if is_banner {
         lc.effective_intro_eyebrows()
             .into_iter()
             .map(str::to_string)
@@ -543,51 +554,46 @@ async fn index(
     } else {
         Vec::new()
     };
-    let intro_title = if intro_style == "banner" {
-        lc.effective_intro_title().unwrap_or_default().to_string()
-    } else {
-        String::new()
-    };
-    let (intro_cta_label, intro_cta_url) = if intro_style == "banner" {
-        lc.effective_intro_cta()
-            .map(|(l, u)| (l.to_string(), u.to_string()))
-            .unwrap_or_default()
-    } else {
-        (String::new(), String::new())
-    };
-    let intro_logo_url = if intro_style == "banner" {
-        lc.effective_intro_logo()
-            .filter(|f| !f.starts_with('.') && !f.contains(['/', '\\']))
-            .map(|f| format!("{}/assets/img/{}", state.base_path, urlencoding::encode(f)))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let (intro_top_link_label, intro_top_link_url) = if intro_style == "banner" {
-        lc.effective_intro_top_link()
-            .map(|(l, u)| (l.to_string(), u.to_string()))
-            .unwrap_or_default()
-    } else {
-        (String::new(), String::new())
-    };
-    let intro_quick_links: Vec<BannerQuickLink> = if intro_style == "banner" {
+    let intro_title = is_banner
+        .then(|| lc.effective_intro_title())
+        .flatten()
+        .unwrap_or_default()
+        .to_string();
+    let (intro_cta_label, intro_cta_url) = is_banner
+        .then(|| lc.effective_intro_cta())
+        .flatten()
+        .map(|(l, u)| (l.to_string(), banner_href(&state.base_path, u)))
+        .unwrap_or_default();
+    let intro_logo_url = is_banner
+        .then(|| lc.effective_intro_logo())
+        .flatten()
+        .filter(|f| !f.starts_with('.') && !f.contains(['/', '\\']))
+        .map(|f| format!("{}/assets/img/{}", state.base_path, urlencoding::encode(f)))
+        .unwrap_or_default();
+    let (intro_top_link_label, intro_top_link_url) = is_banner
+        .then(|| lc.effective_intro_top_link())
+        .flatten()
+        .map(|(l, u)| (l.to_string(), banner_href(&state.base_path, u)))
+        .unwrap_or_default();
+    let intro_quick_links: Vec<BannerQuickLink> = if is_banner {
         lc.effective_intro_quick_links()
             .into_iter()
             .map(|(label, url)| BannerQuickLink {
-                label,
-                url: url.unwrap_or_default(),
+                label: label.to_string(),
+                url: url
+                    .map(|u| banner_href(&state.base_path, u))
+                    .unwrap_or_default(),
             })
             .collect()
     } else {
         Vec::new()
     };
-    let has_banner_extras = intro_style == "banner"
-        && (!intro_eyebrows.is_empty()
-            || !intro_title.is_empty()
-            || (!intro_cta_label.is_empty() && !intro_cta_url.is_empty())
-            || !intro_logo_url.is_empty()
-            || (!intro_top_link_label.is_empty() && !intro_top_link_url.is_empty())
-            || !intro_quick_links.is_empty());
+    let has_banner_extras = !intro_eyebrows.is_empty()
+        || !intro_title.is_empty()
+        || !intro_cta_url.is_empty()
+        || !intro_logo_url.is_empty()
+        || !intro_top_link_url.is_empty()
+        || !intro_quick_links.is_empty();
     let intro_class = intro_classes(
         intro_style,
         lc.effective_intro_align(),
@@ -985,6 +991,74 @@ fn analytics_provider_snippet(provider: &str, key: &str) -> Option<(String, Stri
     }
 }
 
+/// A banner link as written in the page: a site-relative `/path` gets
+/// the mount prefix (so it works when Ruscker is served under a
+/// subpath); absolute URLs and `#anchors` go out as they are.
+fn banner_href(base_path: &str, url: &str) -> String {
+    if url.starts_with('/') {
+        format!("{base_path}{url}")
+    } else {
+        url.to_string()
+    }
+}
+
+/// The text colour that reads on `css` — near-black or white — judged
+/// from the hex colours in it (one colour, or the stops of a gradient,
+/// averaged). `None` when it holds no hex colour (`rgb(…)`, a named
+/// colour): then the caller keeps the theme's text colour.
+///
+/// The cut is the WCAG contrast ratio: whichever of the two candidates
+/// contrasts more with the background's relative luminance.
+fn contrast_text(css: &str) -> Option<&'static str> {
+    const DARK: &str = "#18181b";
+    const LIGHT: &str = "#ffffff";
+    let stops = hex_colors(css);
+    if stops.is_empty() {
+        return None;
+    }
+    let lum = stops.iter().map(|c| relative_luminance(*c)).sum::<f64>() / stops.len() as f64;
+    let dark_lum = relative_luminance((0x18, 0x18, 0x1b));
+    let with_light = 1.05 / (lum + 0.05);
+    let with_dark = (lum + 0.05) / (dark_lum + 0.05);
+    Some(if with_light >= with_dark { LIGHT } else { DARK })
+}
+
+/// Every `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` in a CSS value, as
+/// `(r, g, b)` (alpha ignored).
+fn hex_colors(css: &str) -> Vec<(u8, u8, u8)> {
+    let mut out = Vec::new();
+    for chunk in css.split('#').skip(1) {
+        let digits: Vec<u8> = chunk
+            .chars()
+            .take_while(char::is_ascii_hexdigit)
+            .filter_map(|c| c.to_digit(16).map(|d| d as u8))
+            .collect();
+        match digits.len() {
+            3 | 4 => out.push((digits[0] * 17, digits[1] * 17, digits[2] * 17)),
+            6 | 8 => out.push((
+                digits[0] * 16 + digits[1],
+                digits[2] * 16 + digits[3],
+                digits[4] * 16 + digits[5],
+            )),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// WCAG relative luminance of an sRGB colour, 0 (black) to 1 (white).
+fn relative_luminance((r, g, b): (u8, u8, u8)) -> f64 {
+    fn channel(v: u8) -> f64 {
+        let c = f64::from(v) / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
 /// Accept a CSS colour (or gradient) value only if it can't break out of
 /// the declaration / inline `style` it lands in — even though the editor
 /// is Admin-only, a stray `}`/`;`/`<`/`:`/quote would corrupt the
@@ -1185,7 +1259,31 @@ mod analytics_tests {
 
 #[cfg(test)]
 mod sanitize_tests {
-    use super::sanitize_css_color;
+    use super::{banner_href, contrast_text, hex_colors, sanitize_css_color};
+
+    #[test]
+    fn contrast_text_picks_the_readable_colour() {
+        assert_eq!(contrast_text("#ffffff"), Some("#18181b"));
+        assert_eq!(contrast_text("#fef3c7"), Some("#18181b"));
+        assert_eq!(contrast_text("#000"), Some("#ffffff"));
+        assert_eq!(contrast_text("#0f6e56"), Some("#ffffff"));
+        assert_eq!(
+            contrast_text("linear-gradient(135deg, #1e3a8a 0%, #0f172a 100%)"),
+            Some("#ffffff")
+        );
+        // No hex colour to judge from: the caller keeps the theme's text.
+        assert_eq!(contrast_text("rgb(15, 110, 86)"), None);
+        assert_eq!(contrast_text("teal"), None);
+        assert_eq!(hex_colors("#abc, #11223344 and #12 #zzz"), vec![(170, 187, 204), (17, 34, 51)]);
+    }
+
+    #[test]
+    fn banner_href_prefixes_only_site_relative_paths() {
+        assert_eq!(banner_href("/box", "/docs"), "/box/docs");
+        assert_eq!(banner_href("", "/docs"), "/docs");
+        assert_eq!(banner_href("/box", "#catalog"), "#catalog");
+        assert_eq!(banner_href("/box", "https://example.org/x"), "https://example.org/x");
+    }
 
     fn san(s: &str) -> Option<String> {
         sanitize_css_color(&Some(s.to_string()))

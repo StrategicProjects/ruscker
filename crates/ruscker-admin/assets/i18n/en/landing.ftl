@@ -588,8 +588,12 @@ admin-landing-banner-top-link-url = Top-right link URL
 admin-landing-banner-logo = Side emblem / logo (optional)
 admin-landing-banner-logo-help = Picked from the Media library. Displayed beside the banner text.
 admin-landing-banner-quick-links = Quick-access chips (optional)
-admin-landing-banner-quick-links-placeholder = e.g. Finance | Health | Docs => https://...
-admin-landing-banner-quick-links-help = Separate items with |. Without "=>", clicking filters the catalog; with "Label => URL", it opens the link.
+admin-landing-banner-quick-links-help = A chip without a link fills the catalog search with its label; with a link (https://…, /path or #anchor) it opens it. Up to 12.
+admin-landing-banner-quick-link-label = Label
+admin-landing-banner-quick-link-url = Link (optional)
+admin-landing-banner-quick-link-add = Add chip
+admin-landing-banner-quick-link-remove = Remove chip
+admin-landing-banner-color-help = The background is the same in the light and dark themes. Leave the text colour empty and a readable one is chosen from the background.
 landing-banner-quick-access = Quick access:
 admin-landing-card-login = Sign-in page
 admin-landing-login-layout = Layout

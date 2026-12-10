@@ -165,8 +165,11 @@ pub struct LandingForm {
     pub intro_top_link_label: String,
     #[serde(default)]
     pub intro_top_link_url: String,
+    /// Banner quick-access chips as a JSON array of `{label, url}` — the
+    /// editor keeps the list in Alpine state and serializes it into this
+    /// hidden field, like `logos_json`.
     #[serde(default)]
-    pub intro_quick_links: String,
+    pub intro_quick_links_json: String,
     // Sign-in page layout (#1083): ``|`split`|`minimal` (blank ⇒ card)
     // and the split layout's Media-library image filename.
     #[serde(default)]
@@ -245,7 +248,8 @@ impl LandingForm {
             intro_logo: lc.intro_logo.clone().unwrap_or_default(),
             intro_top_link_label: lc.intro_top_link_label.clone().unwrap_or_default(),
             intro_top_link_url: lc.intro_top_link_url.clone().unwrap_or_default(),
-            intro_quick_links: lc.intro_quick_links.clone().unwrap_or_default(),
+            intro_quick_links_json: serde_json::to_string(&lc.intro_quick_links)
+                .unwrap_or_else(|_| "[]".into()),
             login_layout: lc.login_layout.clone().unwrap_or_default(),
             login_image: lc.login_image.clone().unwrap_or_default(),
             seo_title: lc.seo_title.clone().unwrap_or_default(),
@@ -362,7 +366,7 @@ impl LandingForm {
             intro_top_link_label: empty_to_none(self.intro_top_link_label),
             intro_top_link_url: empty_to_none(self.intro_top_link_url)
                 .filter(|u| ruscker_config::schema::is_safe_cta_url(u)),
-            intro_quick_links: empty_to_none(self.intro_quick_links),
+            intro_quick_links: parse_quick_links(&self.intro_quick_links_json),
             login_layout: match self.login_layout.trim() {
                 "split" => Some("split".into()),
                 "minimal" => Some("minimal".into()),
@@ -406,6 +410,33 @@ pub(crate) fn intro_image_filename(raw: &str) -> Option<String> {
         return None;
     }
     Some(name.to_string())
+}
+
+/// Most chips a banner keeps. They sit on one wrapping row; past this the
+/// row stops being "quick".
+const MAX_QUICK_LINKS: usize = 12;
+
+/// Parse + sanitize the editor's quick-access chips: trim, drop rows
+/// without a label, keep a URL only when it is one the portal would
+/// render ([`ruscker_config::schema::is_safe_cta_url`]) and cap the
+/// count. Malformed JSON ⇒ no chips.
+fn parse_quick_links(json: &str) -> Vec<ruscker_config::BannerQuickLink> {
+    let raw: Vec<ruscker_config::BannerQuickLink> =
+        serde_json::from_str(json.trim()).unwrap_or_default();
+    raw.into_iter()
+        .filter_map(|q| {
+            let label = q.label.trim().to_string();
+            if label.is_empty() {
+                return None;
+            }
+            let url = q
+                .url
+                .map(|u| u.trim().to_string())
+                .filter(|u| ruscker_config::schema::is_safe_cta_url(u));
+            Some(ruscker_config::BannerQuickLink { label, url })
+        })
+        .take(MAX_QUICK_LINKS)
+        .collect()
 }
 
 /// Parse + sanitize the editor's logos JSON: drop entries without a URL,
@@ -524,7 +555,7 @@ async fn reset_appearance(
     lc.intro_logo = None;
     lc.intro_top_link_label = None;
     lc.intro_top_link_url = None;
-    lc.intro_quick_links = None;
+    lc.intro_quick_links = Vec::new();
     lc.login_layout = None;
     lc.login_image = None;
     lc.logo_mode = None;
@@ -617,7 +648,88 @@ async fn render(
 
 #[cfg(test)]
 mod logo_tests {
-    use super::parse_logos;
+    use super::{parse_logos, parse_quick_links, LandingForm, MAX_QUICK_LINKS};
+
+    #[test]
+    fn parse_quick_links_sanitizes() {
+        let json = r#"[
+            {"label":"  Finance  "},
+            {"label":"Docs","url":" https://example.org/docs "},
+            {"label":"Bad","url":"javascript:alert(1)"},
+            {"label":"   ","url":"https://example.org"},
+            {"label":"Blank url","url":"  "}
+        ]"#;
+        let out = parse_quick_links(json);
+        assert_eq!(out.len(), 4);
+        assert_eq!((out[0].label.as_str(), out[0].url.as_deref()), ("Finance", None));
+        assert_eq!(
+            (out[1].label.as_str(), out[1].url.as_deref()),
+            ("Docs", Some("https://example.org/docs"))
+        );
+        // An unsafe or blank URL is dropped; the chip stays, as a filter.
+        assert_eq!((out[2].label.as_str(), out[2].url.as_deref()), ("Bad", None));
+        assert_eq!((out[3].label.as_str(), out[3].url.as_deref()), ("Blank url", None));
+
+        assert!(parse_quick_links("not json").is_empty());
+        assert!(parse_quick_links("").is_empty());
+
+        let many: Vec<_> = (0..40).map(|i| format!(r#"{{"label":"c{i}"}}"#)).collect();
+        assert_eq!(parse_quick_links(&format!("[{}]", many.join(","))).len(), MAX_QUICK_LINKS);
+    }
+
+    /// What the editor posts is what the next visit to the editor shows:
+    /// form → customization → form, for every banner field.
+    #[test]
+    fn banner_form_round_trips_and_refuses_bad_values() {
+        let form = LandingForm {
+            intro_style: "banner".into(),
+            intro_eyebrow: "Analytics | Open data".into(),
+            intro_title: "Explore".into(),
+            intro_cta_label: "Browse".into(),
+            intro_cta_url: "#catalog".into(),
+            intro_banner_theme: "solid".into(),
+            intro_banner_size: "compact".into(),
+            intro_bg_color: "#f95b0d".into(),
+            intro_text_color: "#ffffff".into(),
+            intro_logo: "emblem.svg".into(),
+            intro_top_link_label: "Main portal".into(),
+            intro_top_link_url: "https://example.org".into(),
+            intro_quick_links_json: r#"[{"label":"Finance"},{"label":"Docs","url":"/docs"}]"#.into(),
+            ..Default::default()
+        };
+        let lc = form.into_customization();
+        let back = LandingForm::from_customization(&lc);
+        assert_eq!(back.intro_eyebrow, "Analytics | Open data");
+        assert_eq!(back.intro_title, "Explore");
+        assert_eq!(back.intro_cta_label, "Browse");
+        assert_eq!(back.intro_cta_url, "#catalog");
+        assert_eq!(back.intro_banner_theme, "solid");
+        assert_eq!(back.intro_banner_size, "compact");
+        assert_eq!(back.intro_bg_color, "#f95b0d");
+        assert_eq!(back.intro_text_color, "#ffffff");
+        assert_eq!(back.intro_logo, "emblem.svg");
+        assert_eq!(back.intro_top_link_label, "Main portal");
+        assert_eq!(back.intro_top_link_url, "https://example.org");
+        assert_eq!(
+            back.intro_quick_links_json,
+            r#"[{"label":"Finance"},{"label":"Docs","url":"/docs"}]"#
+        );
+
+        let bad = LandingForm {
+            intro_cta_url: "javascript:alert(1)".into(),
+            intro_top_link_url: "//evil.example".into(),
+            intro_banner_theme: "neon".into(),
+            intro_banner_size: "huge".into(),
+            intro_logo: "../secret.png".into(),
+            ..Default::default()
+        }
+        .into_customization();
+        assert!(bad.intro_cta_url.is_none());
+        assert!(bad.intro_top_link_url.is_none());
+        assert!(bad.intro_banner_theme.is_none());
+        assert!(bad.intro_banner_size.is_none());
+        assert!(bad.intro_logo.is_none());
+    }
 
     #[test]
     fn parse_logos_sanitizes() {

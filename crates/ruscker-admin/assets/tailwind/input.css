@@ -870,6 +870,10 @@ input[type="range"]::-moz-range-thumb {
   border-bottom: 0.5px solid var(--border);
 }
 
+/* In-page link target (`#catalog`, e.g. the banner's action button):
+   stop below the sticky filter cluster instead of under it. */
+#catalog { scroll-margin-top: 160px; }
+
 /* ─── Filter row: search pill + sort button ───────────────────── */
 .search-pill {
   display: flex; align-items: center; gap: 8px;
@@ -2302,6 +2306,14 @@ textarea.spec-form-input { resize: vertical; min-height: 64px; }
   color: var(--text-muted); font-size: 18px;
 }
 .landing-logo-image-row { display: flex; gap: 8px; align-items: center; }
+/* One banner quick-access chip in the editor: label | link | remove. */
+.landing-chip-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+}
 .landing-logo-pick { padding: 7px 11px; font-size: 12px; white-space: nowrap; flex: none; }
 .landing-logo-card__remove { flex: none; margin-top: 22px; }
 .landing-logo-card__grid {
@@ -2647,16 +2659,26 @@ p.landing-intro--banner {
     color: var(--color-teal-400);
   }
 }
-.landing-intro--banner-solid .landing-banner__eyebrow,
-.landing-intro--banner.has-custom-fg .landing-banner__eyebrow {
+.landing-intro--banner-solid .landing-banner__eyebrow {
   color: inherit;
   background: rgba(255, 255, 255, 0.16);
   border-color: rgba(255, 255, 255, 0.28);
 }
-.landing-intro--banner-solid .landing-banner__eyebrow.is-secondary,
-.landing-intro--banner.has-custom-fg .landing-banner__eyebrow.is-secondary {
+.landing-intro--banner-solid .landing-banner__eyebrow.is-secondary {
   background: rgba(0, 0, 0, 0.24);
   border-color: rgba(255, 255, 255, 0.14);
+}
+/* Operator colours: the text colour may be light OR dark, so the badge
+   is tinted from it (currentColor) instead of assuming a dark ground.
+   Listed after the solid rules: an explicit colour wins over the variant. */
+.landing-intro--banner.has-custom-fg .landing-banner__eyebrow {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+}
+.landing-intro--banner.has-custom-fg .landing-banner__eyebrow.is-secondary {
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
 }
 .landing-banner__top-link {
   display: inline-flex;
@@ -2803,15 +2825,22 @@ p.landing-intro--banner {
   filter: brightness(1.06);
   color: #ffffff !important;
 }
-.landing-intro--banner-solid .landing-banner__cta,
-.landing-intro--banner.has-custom-bg .landing-banner__cta {
+.landing-intro--banner-solid .landing-banner__cta {
   background: #ffffff;
   color: #18181b !important;
   box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.28);
 }
-.landing-intro--banner-solid .landing-banner__cta:hover,
-.landing-intro--banner.has-custom-bg .landing-banner__cta:hover {
+.landing-intro--banner-solid .landing-banner__cta:hover {
   color: #18181b !important;
+}
+/* Operator colours: the button is the inverse of the banner — filled
+   with the text colour, labelled with the colour that reads on it
+   (`--banner-on-fg`, computed with the text colour). */
+.landing-intro--banner.has-custom-fg .landing-banner__cta,
+.landing-intro--banner.has-custom-fg .landing-banner__cta:hover {
+  background: var(--banner-fg);
+  color: var(--banner-on-fg, #18181b) !important;
+  box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.28);
 }
 /* With a photo: a wash of the page background over it, so the theme's
    text colour stays readable — light wash in light, dark in dark. */
@@ -3255,6 +3284,10 @@ p.landing-intro--banner {
   color: #ffffff;
   background: rgba(255, 255, 255, 0.18);
 }
+.has-custom-fg .landing-preview-banner-eyebrow {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
 .landing-preview-banner-title {
   font-size: 13px;
   font-weight: 700;
@@ -3274,6 +3307,10 @@ p.landing-intro--banner {
 .is-solid .landing-preview-banner-cta {
   background: #ffffff;
   color: var(--pv-accent, #0f6e56);
+}
+.has-custom-fg .landing-preview-banner-cta {
+  background: var(--banner-fg);
+  color: var(--banner-on-fg, #18181b);
 }
 /* Preview search pill + accent-tinted mock cards (design handoff #623):
  * makes the live portal preview read like the real catalogue instead of

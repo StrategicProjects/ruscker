@@ -137,7 +137,14 @@ pub async fn fetch(db: &ConfigDb) -> Result<LandingCustomization> {
                 intro_logo: r.intro_logo,
                 intro_top_link_label: r.intro_top_link_label,
                 intro_top_link_url: r.intro_top_link_url,
-                intro_quick_links: r.intro_quick_links,
+                // A JSON list. Anything unreadable (NULL, or text from a
+                // development build that stored another format) is "no
+                // chips": a decoration must never stop the portal loading.
+                intro_quick_links: r
+                    .intro_quick_links
+                    .as_deref()
+                    .and_then(|j| serde_json::from_str(j).ok())
+                    .unwrap_or_default(),
                 login_layout: r.login_layout,
                 login_image: r.login_image,
                 seo_title: r.seo_title,
@@ -233,6 +240,7 @@ pub(crate) async fn update_in_tx(
     let intro_locales_json =
         serde_json::to_string(&lc.intro_locales).context("serialize intro_locales")?;
     let logos_json = serde_json::to_string(&lc.logos).context("serialize logos")?;
+    let quick_links_json = quick_links_json(lc)?;
     let theme_colors_json = theme_colors_json(lc)?;
     sqlx::query(
         "UPDATE landing_customization
@@ -306,7 +314,7 @@ pub(crate) async fn update_in_tx(
     .bind(none_if_empty(&lc.intro_logo))
     .bind(none_if_empty(&lc.intro_top_link_label))
     .bind(none_if_empty(&lc.intro_top_link_url))
-    .bind(none_if_empty(&lc.intro_quick_links))
+    .bind(quick_links_json.as_deref())
     .bind(none_if_empty(&lc.login_layout))
     .bind(none_if_empty(&lc.login_image))
     .bind(now)
@@ -339,6 +347,7 @@ pub(crate) async fn update_in_tx_pg(
     let intro_locales_json =
         serde_json::to_string(&lc.intro_locales).context("serialize intro_locales")?;
     let logos_json = serde_json::to_string(&lc.logos).context("serialize logos")?;
+    let quick_links_json = quick_links_json(lc)?;
     let theme_colors_json = theme_colors_json(lc)?;
     sqlx::query(
         "UPDATE landing_customization
@@ -413,7 +422,7 @@ pub(crate) async fn update_in_tx_pg(
     .bind(none_if_empty(&lc.intro_logo))
     .bind(none_if_empty(&lc.intro_top_link_label))
     .bind(none_if_empty(&lc.intro_top_link_url))
-    .bind(none_if_empty(&lc.intro_quick_links))
+    .bind(quick_links_json.as_deref())
     .bind(none_if_empty(&lc.login_layout))
     .bind(none_if_empty(&lc.login_image))
     .bind(now)
@@ -421,6 +430,17 @@ pub(crate) async fn update_in_tx_pg(
     .await
     .context("update landing_customization")?;
     Ok(())
+}
+
+/// The banner's quick-access chips as stored: a JSON list, or NULL when
+/// there are none (so an untouched portal keeps an empty column).
+fn quick_links_json(lc: &LandingCustomization) -> Result<Option<String>> {
+    if lc.intro_quick_links.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(&lc.intro_quick_links)
+        .map(Some)
+        .context("serialize intro_quick_links")
 }
 
 fn none_if_empty(s: &Option<String>) -> Option<&str> {
@@ -612,6 +632,83 @@ mod tests {
         assert!(got.intro.is_none());
     }
 
+    /// Every banner field set (#1129), shared by the SQLite and Postgres
+    /// round-trips so the two `UPDATE` statements are held to one list.
+    fn banner_fixture() -> LandingCustomization {
+        LandingCustomization {
+            intro_style: Some("banner".into()),
+            intro_eyebrow: Some("Analytics | Open data".into()),
+            intro_title: Some("Explore the catalog".into()),
+            intro_cta_label: Some("Browse".into()),
+            intro_cta_url: Some("#catalog".into()),
+            intro_banner_theme: Some("solid".into()),
+            intro_banner_size: Some("spacious".into()),
+            intro_bg_color: Some("#f95b0d".into()),
+            intro_text_color: Some("#ffffff".into()),
+            intro_logo: Some("emblem.svg".into()),
+            intro_top_link_label: Some("Main portal".into()),
+            intro_top_link_url: Some("https://example.org".into()),
+            intro_quick_links: vec![
+                ruscker_config::BannerQuickLink { label: "Finance".into(), url: None },
+                ruscker_config::BannerQuickLink {
+                    label: "Docs | guides".into(),
+                    url: Some("https://example.org/docs".into()),
+                },
+            ],
+            // Written last in both statements: a shifted placeholder would
+            // land a banner value here.
+            login_layout: Some("split".into()),
+            login_image: Some("side.webp".into()),
+            ..Default::default()
+        }
+    }
+
+    fn assert_banner_roundtrip(got: &LandingCustomization) {
+        let want = banner_fixture();
+        assert_eq!(got.intro_eyebrow, want.intro_eyebrow);
+        assert_eq!(got.intro_title, want.intro_title);
+        assert_eq!(got.intro_cta_label, want.intro_cta_label);
+        assert_eq!(got.intro_cta_url, want.intro_cta_url);
+        assert_eq!(got.intro_banner_theme, want.intro_banner_theme);
+        assert_eq!(got.intro_banner_size, want.intro_banner_size);
+        assert_eq!(got.intro_bg_color, want.intro_bg_color);
+        assert_eq!(got.intro_text_color, want.intro_text_color);
+        assert_eq!(got.intro_logo, want.intro_logo);
+        assert_eq!(got.intro_top_link_label, want.intro_top_link_label);
+        assert_eq!(got.intro_top_link_url, want.intro_top_link_url);
+        assert_eq!(got.intro_quick_links, want.intro_quick_links);
+        assert_eq!(got.login_layout, want.login_layout);
+        assert_eq!(got.login_image, want.login_image);
+    }
+
+    #[tokio::test]
+    async fn banner_fields_roundtrip() {
+        let pool = open_memory().await.unwrap();
+        let db = ConfigDb::Sqlite(pool.clone());
+        update(&db, &banner_fixture(), Some("admin")).await.unwrap();
+        assert_banner_roundtrip(&fetch(&db).await.unwrap());
+
+        // Saving without chips clears the column instead of keeping "[]".
+        update(&db, &LandingCustomization::default(), None).await.unwrap();
+        let raw: Option<String> =
+            sqlx::query_scalar("SELECT intro_quick_links FROM landing_customization WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(raw.is_none());
+    }
+
+    #[tokio::test]
+    async fn unreadable_quick_links_do_not_break_the_portal() {
+        let pool = open_memory().await.unwrap();
+        sqlx::query("UPDATE landing_customization SET intro_quick_links = 'A | B => https://x' WHERE id = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let got = fetch(&ConfigDb::Sqlite(pool)).await.unwrap();
+        assert!(got.intro_quick_links.is_empty());
+    }
+
     // Proves the ported `fetch` runs against a real Postgres through
     // the `ConfigDb::Postgres` arm. Gated:
     //   RUSCKER_TEST_PG_URL=postgres://… \
@@ -664,6 +761,11 @@ mod tests {
         assert_eq!(got.login_layout.as_deref(), Some("minimal"));
         assert_eq!(got.login_image.as_deref(), Some("side.webp"));
         assert_eq!(got.intro_image.as_deref(), Some("hero.webp"));
+
+        // The banner fields, through the Postgres statement (its
+        // placeholders are numbered by hand).
+        update(&db, &banner_fixture(), Some("admin")).await.unwrap();
+        assert_banner_roundtrip(&fetch(&db).await.unwrap());
 
         // Whitespace-only collapses to NULL on write.
         let mut empty = LandingCustomization::default();

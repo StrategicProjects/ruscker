@@ -829,6 +829,7 @@
       <input type="hidden" name="intro_bg_color" :value="form.intro_bg_color">
       <input type="hidden" name="intro_text_color" :value="form.intro_text_color">
       <input type="hidden" name="intro_logo" :value="form.intro_logo">
+      <input type="hidden" name="intro_quick_links_json" :value="JSON.stringify(quickLinksClean())">
       <div class="spec-form-field">
         <label class="spec-form-label">{{ self.t("admin-landing-intro-style") }}</label>
         <div class="seg-control seg-control--full" role="group" aria-label="{{ self.t("admin-landing-intro-style") }}">
@@ -896,11 +897,13 @@
               </button>
             </div>
             <div class="color-input" style="gap:6px">
-              <input type="color" :value="bannerBg1 || '#ea580c'"
-                     @input="setBannerBg($event.target.value, bannerBg2)"
+              {# The two swatches read the stops out of the text field, so
+                 a value typed by hand keeps them in step. #}
+              <input type="color" :value="bannerBgStop(0)"
+                     @input="setBannerBg($event.target.value, bannerBgStops()[1] || '')"
                      title="{{ self.t("admin-landing-banner-bg-color") }}">
-              <input type="color" :value="bannerBg2 || bannerBg1 || '#c2410c'"
-                     @input="setBannerBg(bannerBg1 || '#ea580c', $event.target.value)"
+              <input type="color" :value="bannerBgStop(1)"
+                     @input="setBannerBg(bannerBgStop(0), $event.target.value)"
                      title="{{ self.t("admin-landing-banner-bg-grad") }}">
               <input type="text" x-model="form.intro_bg_color" placeholder="{{ self.t("admin-landing-banner-color-auto") }}"
                      class="spec-form-input spec-form-input--mono">
@@ -915,13 +918,15 @@
               </button>
             </div>
             <div class="color-input">
-              <input type="color" :value="form.intro_text_color || '#18181b'"
+              <input type="color" :value="pvBannerFg() || '#18181b'"
                      @input="form.intro_text_color = $event.target.value">
               <input type="text" x-model="form.intro_text_color" placeholder="{{ self.t("admin-landing-banner-color-auto") }}"
                      class="spec-form-input spec-form-input--mono">
             </div>
           </div>
         </div>
+
+        <div class="spec-form-help" style="margin-top:-6px;margin-bottom:12px">{{ self.t("admin-landing-banner-color-help") }}</div>
 
         <div class="grid grid-cols-2 gap-3">
           <div class="spec-form-field">
@@ -952,7 +957,7 @@
             <label class="spec-form-label">{{ self.t("admin-landing-banner-cta-url") }}</label>
             <input type="text" name="intro_cta_url" x-model="form.intro_cta_url"
                    value="{{ form.intro_cta_url }}"
-                   placeholder="#catalogo"
+                   placeholder="#catalog"
                    class="spec-form-input spec-form-input--mono">
           </div>
         </div>
@@ -995,10 +1000,29 @@
 
         <div class="spec-form-field">
           <label class="spec-form-label">{{ self.t("admin-landing-banner-quick-links") }}</label>
-          <input type="text" name="intro_quick_links" x-model="form.intro_quick_links"
-                 value="{{ form.intro_quick_links }}"
-                 placeholder="{{ self.t("admin-landing-banner-quick-links-placeholder") }}"
-                 class="spec-form-input">
+          {# One row per chip (a list, like the logos): label + optional
+             link. The rows live in Alpine state and travel in the hidden
+             `intro_quick_links_json` field above. #}
+          <template x-for="(chip, i) in quickLinks" :key="i">
+            <div class="landing-chip-row">
+              <input type="text" x-model="chip.label" maxlength="60"
+                     placeholder="{{ self.t("admin-landing-banner-quick-link-label") }}"
+                     aria-label="{{ self.t("admin-landing-banner-quick-link-label") }}"
+                     class="spec-form-input">
+              <input type="text" x-model="chip.url"
+                     placeholder="{{ self.t("admin-landing-banner-quick-link-url") }}"
+                     aria-label="{{ self.t("admin-landing-banner-quick-link-url") }}"
+                     class="spec-form-input spec-form-input--mono">
+              <button type="button" class="admin-nav-link" @click="quickLinks.splice(i, 1)"
+                      aria-label="{{ self.t("admin-landing-banner-quick-link-remove") }}" title="{{ self.t("admin-landing-banner-quick-link-remove") }}">
+                <i class="ti ti-x" aria-hidden="true"></i>
+              </button>
+            </div>
+          </template>
+          <button type="button" class="admin-nav-link mt-2" x-show="quickLinks.length < 12"
+                  @click="quickLinks.push({ label: '', url: '' })">
+            <i class="ti ti-plus" aria-hidden="true"></i> {{ self.t("admin-landing-banner-quick-link-add") }}
+          </button>
           <div class="spec-form-help">{{ self.t("admin-landing-banner-quick-links-help") }}</div>
         </div>
       </div>
@@ -1462,8 +1486,14 @@ window.ruscker.landingForm = (initial, logoImages) => ({
   bgMode: (initial.header_bg || '').trim()
     ? window.ruscker.bgMode(initial.header_bg)
     : 'preset',
-  bannerBg1: ((initial.intro_bg_color || '').match(/#[0-9a-fA-F]{3,8}/g) || [])[0] || '',
-  bannerBg2: ((initial.intro_bg_color || '').match(/#[0-9a-fA-F]{3,8}/g) || [])[1] || '',
+  // Banner quick-access chips: edited as rows, posted as JSON through
+  // the hidden `intro_quick_links_json` field (like `logos`).
+  quickLinks: (() => {
+    try {
+      return JSON.parse(initial.intro_quick_links_json || '[]')
+        .map(q => ({ label: q.label || '', url: q.url || '' }));
+    } catch (_) { return []; }
+  })(),
   // Seed the builders from the saved gradients (not the default) so
   // editing a saved gradient modifies it in place (#720). gradDark only
   // writes header_bg_dark when touched — untouched means "inherit".
@@ -1719,33 +1749,69 @@ window.ruscker.landingForm = (initial, logoImages) => ({
     const p = '/assets/img/';
     this.form.intro_logo = (v || '').indexOf(p) === 0 ? v.slice(p.length) : '';
   },
+  // Hex stops of the banner background, read from the text field (the
+  // single source of truth) so typing there moves the swatches too.
+  bannerBgStops() {
+    return ((this.form.intro_bg_color || '').match(/#[0-9a-fA-F]{6}\b/g) || []);
+  },
+  // Swatch value for stop `i`: the stop, else the first stop, else the
+  // portal accent (what the banner is tinted with by default).
+  bannerBgStop(i) {
+    const st = this.bannerBgStops();
+    return st[i] || st[0] || this.form.theme_light_accent || '#0f6e56';
+  },
   setBannerBg(c1, c2) {
-    this.bannerBg1 = c1 || '';
-    this.bannerBg2 = c2 || '';
-    if (this.bannerBg1 && this.bannerBg2 && this.bannerBg1 !== this.bannerBg2) {
-      this.form.intro_bg_color = 'linear-gradient(135deg, ' + this.bannerBg1 + ' 0%, ' + this.bannerBg2 + ' 100%)';
-    } else {
-      this.form.intro_bg_color = this.bannerBg1;
-    }
+    this.form.intro_bg_color = (c1 && c2 && c1 !== c2)
+      ? 'linear-gradient(135deg, ' + c1 + ' 0%, ' + c2 + ' 100%)'
+      : (c1 || '');
   },
   clearBannerBg() {
-    this.bannerBg1 = '';
-    this.bannerBg2 = '';
     this.form.intro_bg_color = '';
+  },
+  // Mirror of the server's `contrast_text` (routes/landing.rs): near-black
+  // or white, whichever reads on the hex colours in `css`; '' when there
+  // is none to judge from.
+  contrastText(css) {
+    const hex = [];
+    (css || '').replace(/#([0-9a-fA-F]+)/g, (_, h) => {
+      if (h.length === 3 || h.length === 4) hex.push([0, 1, 2].map(i => parseInt(h[i] + h[i], 16)));
+      else if (h.length === 6 || h.length === 8) hex.push([0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)));
+      return '';
+    });
+    if (!hex.length) return '';
+    const ch = v => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    const lum = c => 0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2]);
+    const l = hex.map(lum).reduce((a, b) => a + b, 0) / hex.length;
+    const dark = lum([0x18, 0x18, 0x1b]);
+    return (1.05 / (l + 0.05)) >= ((l + 0.05) / (dark + 0.05)) ? '#ffffff' : '#18181b';
+  },
+  // Effective banner text colour: the explicit one, else the readable
+  // one for a custom background, else '' (the theme's).
+  pvBannerFg() {
+    const fg = (this.form.intro_text_color || '').trim();
+    if (fg) return fg;
+    return this.contrastText((this.form.intro_bg_color || '').trim());
   },
   pvEyebrows() {
     return (this.form.intro_eyebrow || '').split('|').map(s => s.trim()).filter(Boolean);
   },
+  // Rows worth saving: trimmed, with a label.
+  quickLinksClean() {
+    return this.quickLinks
+      .map(q => {
+        const label = (q.label || '').trim();
+        const url = (q.url || '').trim();
+        return url ? { label, url } : { label };
+      })
+      .filter(q => q.label);
+  },
   pvQuickLinks() {
-    return (this.form.intro_quick_links || '')
-      .split('|')
-      .map(s => s.split('=>')[0].trim())
-      .filter(Boolean);
+    return this.quickLinksClean().map(q => q.label);
   },
   pvIntroClass() {
     const style = this.pvIntroStyle();
     const c = [];
-    const hasBannerContent = style === 'banner' && (this.form.intro_eyebrow || this.form.intro_title || this.form.intro_logo || this.form.intro_top_link_label || this.form.intro_quick_links);
+    const hasBannerContent = style === 'banner' && (this.form.intro_eyebrow || this.form.intro_title || this.form.intro_logo || this.form.intro_top_link_label || this.pvQuickLinks().length);
     if (!this.previewIntro() && !hasBannerContent) c.push('opacity-40', 'italic');
     if (style === 'banner') {
       c.push('is-banner');
@@ -1758,6 +1824,7 @@ window.ruscker.landingForm = (initial, logoImages) => ({
       if (bs === 'compact') c.push('is-compact');
       if (bs === 'spacious') c.push('is-spacious');
       if ((this.form.intro_bg_color || '').trim()) c.push('has-custom-bg');
+      if (this.pvBannerFg()) c.push('has-custom-fg');
     } else if (style === 'card') {
       c.push('is-card');
       if (this.pvIntroAlign() === 'center') c.push('is-center');
@@ -1774,8 +1841,11 @@ window.ruscker.landingForm = (initial, logoImages) => ({
     if ((this.form.intro_bg_color || '').trim()) {
       parts.push('--banner-bg:' + this.form.intro_bg_color.trim());
     }
-    if ((this.form.intro_text_color || '').trim()) {
-      parts.push('--banner-fg:' + this.form.intro_text_color.trim());
+    const fg = this.pvBannerFg();
+    if (fg) {
+      parts.push('--banner-fg:' + fg);
+      const onFg = this.contrastText(fg);
+      if (onFg) parts.push('--banner-on-fg:' + onFg);
     }
     return parts.join(';');
   },

@@ -561,6 +561,17 @@ blocks:
   an inline slice of Markdown — `**bold**`, `*italic*` and
   `[links](https://…)` — never raw HTML; the preview renders it the
   same way.
+  With the **Banner** intro style, the same card builds a hero band
+  without custom HTML: a look (accent, subtle or solid) and spacing, a
+  background colour or two-colour gradient, a headline, badges above it
+  (separate several with `|`), an action button (`#catalog` scrolls to
+  the apps), a link at the top right, an emblem from the Media library
+  and **quick-access chips** — one row each; a chip without a link fills
+  the catalog search with its label, a chip with one opens it. A custom
+  background is the same in the light and dark themes, so when the text
+  colour is left empty Ruscker picks near-black or white, whichever
+  reads on it. The YAML keys are in
+  [Configuration](./configuration.md).
 - **SEO & sharing** — page title, meta description, `og:image`, with a
   live Google-style **search-result preview** that updates as you type.
   The landing `<head>` emits `description` + `og:*` + `twitter:card`.

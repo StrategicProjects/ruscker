@@ -50,11 +50,5 @@ CLAUDE.md
 /book/book/
 .Rproj.user
 
-# Google Antigravity (uso local)
+# Agent instructions kept locally, like CLAUDE.md
 AGENTS.md
-.antigravityignore
-.antigravity/
-
-# Local dev runner (Windows)
-dev-run.bat
-local-data/

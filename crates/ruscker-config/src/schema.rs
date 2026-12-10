@@ -720,10 +720,12 @@ pub struct LandingCustomization {
     #[serde(default, rename = "intro-top-link-url", skip_serializing_if = "Option::is_none")]
     pub intro_top_link_url: Option<String>,
 
-    /// Optional `|`-separated quick-access chips at the bottom of the `banner`.
-    /// Each item is `Label` (filters catalog search) or `Label => URL`.
-    #[serde(default, rename = "intro-quick-links", skip_serializing_if = "Option::is_none")]
-    pub intro_quick_links: Option<String>,
+    /// Optional quick-access chips at the bottom of the `banner`: a list
+    /// of `{label, url}`. Without `url` the chip fills the catalog search
+    /// with its label; with one it is a link. A list (not a delimited
+    /// string) so a label can hold any character.
+    #[serde(default, rename = "intro-quick-links", skip_serializing_if = "Vec::is_empty")]
+    pub intro_quick_links: Vec<BannerQuickLink>,
 
     /// Layout of the sign-in page (#1083): `"card"` (default — a centred
     /// card), `"split"` (the form beside a panel with the portal's brand
@@ -989,13 +991,6 @@ impl LandingCustomization {
             _ => "normal",
         }
     }
-    /// Banner eyebrow / badge text, trimmed; `None` when blank.
-    pub fn effective_intro_eyebrow(&self) -> Option<&str> {
-        self.intro_eyebrow
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    }
     /// Banner headline, trimmed; `None` when blank.
     pub fn effective_intro_title(&self) -> Option<&str> {
         self.intro_title
@@ -1051,32 +1046,26 @@ impl LandingCustomization {
             })
             .unwrap_or_default()
     }
-    /// Quick-access chips split on `|`: `(label, Option<safe_url>)`.
-    pub fn effective_intro_quick_links(&self) -> Vec<(String, Option<String>)> {
+    /// Quick-access chips as `(label, Option<safe_url>)`: labels trimmed,
+    /// blank ones dropped. A URL that is not [`is_safe_cta_url`] is
+    /// discarded, which turns the chip into a catalog filter instead of
+    /// rendering a link we would not want to emit.
+    pub fn effective_intro_quick_links(&self) -> Vec<(&str, Option<&str>)> {
         self.intro_quick_links
-            .as_deref()
-            .map(|s| {
-                s.split('|')
-                    .filter_map(|raw| {
-                        let item = raw.trim();
-                        if item.is_empty() {
-                            return None;
-                        }
-                        if let Some((lbl, url)) = item.split_once("=>") {
-                            let lbl = lbl.trim();
-                            let url = url.trim();
-                            if lbl.is_empty() {
-                                return None;
-                            }
-                            let safe = is_safe_cta_url(url).then(|| url.to_string());
-                            Some((lbl.to_string(), safe))
-                        } else {
-                            Some((item.to_string(), None))
-                        }
-                    })
-                    .collect()
+            .iter()
+            .filter_map(|q| {
+                let label = q.label.trim();
+                if label.is_empty() {
+                    return None;
+                }
+                let url = q
+                    .url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|u| is_safe_cta_url(u));
+                Some((label, url))
             })
-            .unwrap_or_default()
+            .collect()
     }
     /// Grouping of the `sections` layout (#1066): `type` (default) |
     /// `subject`. Unknown/absent ⇒ `type`, the pre-#1066 behaviour.
@@ -1119,6 +1108,18 @@ pub fn is_safe_cta_url(raw: &str) -> bool {
         return true;
     }
     s.starts_with('/') && !s.starts_with("//")
+}
+
+/// One quick-access chip of the `banner` intro. See
+/// [`LandingCustomization::intro_quick_links`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BannerQuickLink {
+    /// Text on the chip. Without a `url` it is also the search term.
+    pub label: String,
+    /// Optional link (`https://`, `http://`, `/path` or `#anchor`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// A logo rendered in the public landing header or footer. See
@@ -2711,6 +2712,72 @@ proxy:
             ..Default::default()
         };
         assert_eq!(lc.effective_intro_image(), None, "blank image collapses");
+    }
+
+    #[test]
+    fn cta_url_accepts_only_web_paths_and_anchors() {
+        for ok in ["https://example.org/x", "http://example.org", "/docs", "#catalog", " /docs "] {
+            assert!(is_safe_cta_url(ok), "should accept {ok:?}");
+        }
+        for bad in [
+            "",
+            "#",
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            "data:text/html,x",
+            "//evil.example",
+            "evil.example",
+            "mailto:a@example.org",
+            "/a\nb",
+        ] {
+            assert!(!is_safe_cta_url(bad), "should refuse {bad:?}");
+        }
+    }
+
+    #[test]
+    fn banner_cta_needs_label_and_safe_url() {
+        let mut lc = LandingCustomization {
+            intro_cta_label: Some(" Browse ".into()),
+            intro_cta_url: Some("#catalog".into()),
+            ..Default::default()
+        };
+        assert_eq!(lc.effective_intro_cta(), Some(("Browse", "#catalog")));
+        lc.intro_cta_url = Some("javascript:alert(1)".into());
+        assert_eq!(lc.effective_intro_cta(), None);
+        lc.intro_cta_url = Some("#catalog".into());
+        lc.intro_cta_label = Some("   ".into());
+        assert_eq!(lc.effective_intro_cta(), None);
+    }
+
+    #[test]
+    fn banner_eyebrows_split_on_pipe() {
+        let lc = LandingCustomization {
+            intro_eyebrow: Some(" Analytics | | Open data ".into()),
+            ..Default::default()
+        };
+        assert_eq!(lc.effective_intro_eyebrows(), vec!["Analytics", "Open data"]);
+        assert!(LandingCustomization::default().effective_intro_eyebrows().is_empty());
+    }
+
+    #[test]
+    fn banner_quick_links_yaml_and_sanitizing() {
+        let yaml = "proxy:\n  landing-customization:\n    intro-style: banner\n    intro-quick-links:\n      - label: Finance\n      - label: \"A | B => C\"\n        url: https://example.org/docs\n      - label: Bad\n        url: javascript:alert(1)\n      - label: \"  \"\n";
+        let cfg: Config = serde_yaml_ng::from_str(yaml).unwrap();
+        let lc = &cfg.proxy.landing_customization;
+        assert_eq!(
+            lc.effective_intro_quick_links(),
+            vec![
+                ("Finance", None),
+                // Any character is fine in a label: it is a list, not a
+                // delimited string.
+                ("A | B => C", Some("https://example.org/docs")),
+                // An unsafe URL is dropped; the chip falls back to a filter.
+                ("Bad", None),
+            ]
+        );
+        // Nothing set ⇒ the key is not written on export.
+        let out = serde_yaml_ng::to_string(&LandingCustomization::default()).unwrap();
+        assert!(!out.contains("intro-quick-links"));
     }
 
     #[test]

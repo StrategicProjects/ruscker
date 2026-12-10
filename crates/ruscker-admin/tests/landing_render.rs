@@ -658,9 +658,24 @@ async fn intro_banner_image_is_inline_encoded_and_only_when_set() {
 
 #[tokio::test]
 async fn intro_banner_direct_customization_renders_variants_and_structure() {
-    let body = render_yaml(&intro_yaml(
-        "    intro-style: banner\n    intro-banner-theme: solid\n    intro-banner-size: spacious\n    intro-bg-color: \"linear-gradient(135deg, #f95b0d 0%, #c93d07 100%)\"\n    intro-text-color: \"#ffffff\"\n    intro-eyebrow: \"Governo de Pernambuco | SEPLAG-PE\"\n    intro-title: \"Aurora Desenvolvimento Regional\"\n    intro-cta-label: \"Explorar\"\n    intro-cta-url: \"#catalogo\"\n    intro-logo: \"brasao.png\"\n    intro-top-link-label: \"Hub SEPLAG Digital\"\n    intro-top-link-url: \"https://seplag.pe.gov.br\"\n    intro-quick-links: \"Recife | Caruaru => https://example.com\"\n",
-    ))
+    let body = render_yaml(&intro_yaml(concat!(
+        "    intro-style: banner\n",
+        "    intro-banner-theme: solid\n",
+        "    intro-banner-size: spacious\n",
+        "    intro-bg-color: \"linear-gradient(135deg, #f95b0d 0%, #c93d07 100%)\"\n",
+        "    intro-text-color: \"#ffffff\"\n",
+        "    intro-eyebrow: \"Analytics | Open data\"\n",
+        "    intro-title: \"Explore the catalog\"\n",
+        "    intro-cta-label: \"Browse\"\n",
+        "    intro-cta-url: \"#catalog\"\n",
+        "    intro-logo: \"emblem.png\"\n",
+        "    intro-top-link-label: \"Main portal\"\n",
+        "    intro-top-link-url: \"https://example.org\"\n",
+        "    intro-quick-links:\n",
+        "      - label: Finance\n",
+        "      - label: Docs\n",
+        "        url: https://example.com\n",
+    )))
     .await;
     assert!(body.contains("landing-intro--banner-solid"));
     assert!(body.contains("landing-intro--banner-spacious"));
@@ -668,14 +683,18 @@ async fn intro_banner_direct_customization_renders_variants_and_structure() {
     assert!(body.contains("has-custom-fg"));
     assert!(body.contains("--banner-bg:linear-gradient(135deg, #f95b0d 0%, #c93d07 100%)"));
     assert!(body.contains("--banner-fg:#ffffff"));
-    assert!(body.contains("<span class=\"landing-banner__eyebrow\">Governo de Pernambuco</span>"));
-    assert!(body.contains("<span class=\"landing-banner__eyebrow is-secondary\">SEPLAG-PE</span>"));
-    assert!(body.contains("<h2 class=\"landing-banner__title\">Aurora Desenvolvimento Regional</h2>"));
-    assert!(body.contains("<a class=\"landing-banner__cta\" href=\"#catalogo\">Explorar"));
+    // The colour that reads on the text colour, for the action button.
+    assert!(body.contains("--banner-on-fg:#18181b"));
+    assert!(body.contains("<span class=\"landing-banner__eyebrow\">Analytics</span>"));
+    assert!(body.contains("<span class=\"landing-banner__eyebrow is-secondary\">Open data</span>"));
+    assert!(body.contains("<h2 class=\"landing-banner__title\">Explore the catalog</h2>"));
+    assert!(body.contains("<a class=\"landing-banner__cta\" href=\"#catalog\">Browse"));
+    // …and the anchor that link points at exists on the page.
+    assert!(body.contains("id=\"catalog\""));
     assert!(body.contains("landing-banner__logo"));
-    assert!(body.contains("/assets/img/brasao.png"));
-    assert!(body.contains("Hub SEPLAG Digital"));
-    assert!(body.contains("data-quick-search=\"Recife\""));
+    assert!(body.contains("/assets/img/emblem.png"));
+    assert!(body.contains("Main portal"));
+    assert!(body.contains("data-quick-search=\"Finance\""));
     assert!(body.contains("href=\"https://example.com\""));
 
     // Unsafe CTA URL scheme must be dropped.
@@ -685,4 +704,35 @@ async fn intro_banner_direct_customization_renders_variants_and_structure() {
     .await;
     assert!(!xss.contains("landing-banner__cta"));
     assert!(!xss.contains("javascript:alert"));
+}
+
+/// A custom background is one value for both themes, so the text must not
+/// stay on the theme's colour: without an explicit text colour the page
+/// carries the readable one, chosen from the background.
+#[tokio::test]
+async fn intro_banner_custom_background_gets_a_readable_text_colour() {
+    let light = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-bg-color: \"#fef3c7\"\n",
+    ))
+    .await;
+    assert!(light.contains("--banner-bg:#fef3c7;--banner-fg:#18181b;--banner-on-fg:#ffffff"));
+    assert!(light.contains("has-custom-fg"));
+
+    let dark = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-bg-color: \"#0f172a\"\n",
+    ))
+    .await;
+    assert!(dark.contains("--banner-bg:#0f172a;--banner-fg:#ffffff;--banner-on-fg:#18181b"));
+
+    // An explicit text colour always wins over the automatic one.
+    let explicit = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-bg-color: \"#fef3c7\"\n    intro-text-color: \"#7c2d12\"\n",
+    ))
+    .await;
+    assert!(explicit.contains("--banner-fg:#7c2d12"));
+
+    // No colours set: nothing inline, the stylesheet's theme colours apply.
+    let plain = render_yaml(&intro_yaml("    intro-style: banner\n")).await;
+    assert!(!plain.contains("--banner-"));
+    assert!(!plain.contains("has-custom-"));
 }

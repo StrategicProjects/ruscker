@@ -588,8 +588,12 @@ admin-landing-banner-top-link-url = URL du lien supérieur
 admin-landing-banner-logo = Emblème / Logo latéral (optionnel)
 admin-landing-banner-logo-help = Choisi dans la médiathèque. Affiché à droite du texte dans la bannière.
 admin-landing-banner-quick-links = Accès rapide / puces (optionnel)
-admin-landing-banner-quick-links-placeholder = ex. Finance | Santé | Docs => https://...
-admin-landing-banner-quick-links-help = Séparez les éléments par |. Sans "=>", filtre le catalogue ; avec "Libellé => URL", ouvre le lien.
+admin-landing-banner-quick-links-help = Sans lien, la pastille remplit la recherche du catalogue avec son libellé ; avec un lien (https://…, /chemin ou #ancre), elle l’ouvre. Jusqu’à 12.
+admin-landing-banner-quick-link-label = Libellé
+admin-landing-banner-quick-link-url = Lien (facultatif)
+admin-landing-banner-quick-link-add = Ajouter une pastille
+admin-landing-banner-quick-link-remove = Retirer la pastille
+admin-landing-banner-color-help = Le fond est le même dans les thèmes clair et sombre. Laissez la couleur du texte vide : une couleur lisible est choisie d’après le fond.
 landing-banner-quick-access = Accès rapide :
 admin-landing-card-login = Page de connexion
 admin-landing-login-layout = Modèle

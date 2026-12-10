@@ -52,6 +52,11 @@ pub fn routes() -> Router<AppState> {
         .route("/", get(index))
 }
 
+struct BannerQuickLink {
+    label: String,
+    url: String,
+}
+
 #[derive(Template)]
 #[template(path = "landing.html")]
 struct LandingPage<'a> {
@@ -77,13 +82,20 @@ struct LandingPage<'a> {
     /// the default `text` style, so that markup stays byte-identical to
     /// the pre-#1065 paragraph. See [`intro_classes`].
     intro_class: String,
-    /// Banner background image URL (#1065), mount-prefixed and with the
-    /// filename percent-encoded so it cannot break out of the inline
-    /// `url('…')`. Empty unless the style is `banner` AND an image is set.
-    /// The only intro styling that goes inline: theme-dependent colours
-    /// (the overlay included) live in the stylesheet, where they follow
-    /// the client-side `data-theme` toggle.
-    intro_bg_url: String,
+    /// Inline `style` attribute value for the intro/banner (background image
+    /// URL and/or custom `--banner-bg` / `--banner-fg` tokens). Empty ⇒ no
+    /// `style` attribute emitted.
+    intro_inline_style: String,
+    /// Optional structured banner content (only populated when `intro_style == "banner"`).
+    intro_eyebrows: Vec<String>,
+    intro_title: String,
+    intro_cta_label: String,
+    intro_cta_url: String,
+    intro_logo_url: String,
+    intro_top_link_label: String,
+    intro_top_link_url: String,
+    intro_quick_links: Vec<BannerQuickLink>,
+    has_banner_extras: bool,
     /// Header title — `landing-customization.title` override, else
     /// `proxy.title`, else the localized `landing-title` (#468).
     header_title: String,
@@ -493,10 +505,92 @@ async fn index(
     } else {
         String::new()
     };
+    let banner_bg_color = if intro_style == "banner" {
+        sanitize_css_color(&lc.intro_bg_color)
+    } else {
+        None
+    };
+    let banner_text_color = if intro_style == "banner" {
+        sanitize_css_color(&lc.intro_text_color)
+    } else {
+        None
+    };
+    let intro_inline_style = if intro_style == "banner" {
+        let mut parts = Vec::new();
+        if !intro_bg_url.is_empty() {
+            parts.push(format!("background-image:url('{intro_bg_url}')"));
+        }
+        if let Some(bg) = &banner_bg_color {
+            parts.push(format!("--banner-bg:{bg}"));
+        }
+        if let Some(fg) = &banner_text_color {
+            parts.push(format!("--banner-fg:{fg}"));
+        }
+        parts.join(";")
+    } else {
+        String::new()
+    };
+    let intro_eyebrows: Vec<String> = if intro_style == "banner" {
+        lc.effective_intro_eyebrows()
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let intro_title = if intro_style == "banner" {
+        lc.effective_intro_title().unwrap_or_default().to_string()
+    } else {
+        String::new()
+    };
+    let (intro_cta_label, intro_cta_url) = if intro_style == "banner" {
+        lc.effective_intro_cta()
+            .map(|(l, u)| (l.to_string(), u.to_string()))
+            .unwrap_or_default()
+    } else {
+        (String::new(), String::new())
+    };
+    let intro_logo_url = if intro_style == "banner" {
+        lc.effective_intro_logo()
+            .filter(|f| !f.starts_with('.') && !f.contains(['/', '\\']))
+            .map(|f| format!("{}/assets/img/{}", state.base_path, urlencoding::encode(f)))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let (intro_top_link_label, intro_top_link_url) = if intro_style == "banner" {
+        lc.effective_intro_top_link()
+            .map(|(l, u)| (l.to_string(), u.to_string()))
+            .unwrap_or_default()
+    } else {
+        (String::new(), String::new())
+    };
+    let intro_quick_links: Vec<BannerQuickLink> = if intro_style == "banner" {
+        lc.effective_intro_quick_links()
+            .into_iter()
+            .map(|(label, url)| BannerQuickLink {
+                label,
+                url: url.unwrap_or_default(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let has_banner_extras = intro_style == "banner"
+        && (!intro_eyebrows.is_empty()
+            || !intro_title.is_empty()
+            || (!intro_cta_label.is_empty() && !intro_cta_url.is_empty())
+            || !intro_logo_url.is_empty()
+            || (!intro_top_link_label.is_empty() && !intro_top_link_url.is_empty())
+            || !intro_quick_links.is_empty());
     let intro_class = intro_classes(
         intro_style,
         lc.effective_intro_align(),
         !intro_bg_url.is_empty(),
+        lc.effective_intro_banner_theme(),
+        lc.effective_intro_banner_size(),
+        banner_bg_color.is_some(),
+        banner_text_color.is_some(),
     );
 
     // SEO: explicit overrides win; otherwise sensible fallbacks
@@ -677,7 +771,16 @@ async fn index(
         subjects,
         intro: crate::markdown::render_inline(&intro),
         intro_class,
-        intro_bg_url,
+        intro_inline_style,
+        intro_eyebrows,
+        intro_title,
+        intro_cta_label,
+        intro_cta_url,
+        intro_logo_url,
+        intro_top_link_label,
+        intro_top_link_url,
+        intro_quick_links,
+        has_banner_extras,
         header_title,
         header_subtitle,
         // Footer override (blank ⇒ the default version+wordmark lockup).
@@ -753,7 +856,15 @@ async fn index(
 /// - `banner` ⇒ `--banner` (centred by default in CSS), plus `--left`
 ///   when left-aligned and `has-image` when a background image is set
 ///   (which switches on the readability overlay).
-fn intro_classes(style: &str, align: &str, has_image: bool) -> String {
+fn intro_classes(
+    style: &str,
+    align: &str,
+    has_image: bool,
+    banner_theme: &str,
+    banner_size: &str,
+    has_custom_bg: bool,
+    has_custom_fg: bool,
+) -> String {
     let mut c = String::new();
     match style {
         "banner" => {
@@ -763,6 +874,22 @@ fn intro_classes(style: &str, align: &str, has_image: bool) -> String {
             }
             if has_image {
                 c.push_str(" has-image");
+            }
+            match banner_theme {
+                "solid" => c.push_str(" landing-intro--banner-solid"),
+                "subtle" => c.push_str(" landing-intro--banner-subtle"),
+                _ => {}
+            }
+            match banner_size {
+                "compact" => c.push_str(" landing-intro--banner-compact"),
+                "spacious" => c.push_str(" landing-intro--banner-spacious"),
+                _ => {}
+            }
+            if has_custom_bg {
+                c.push_str(" has-custom-bg");
+            }
+            if has_custom_fg {
+                c.push_str(" has-custom-fg");
             }
         }
         "card" => {

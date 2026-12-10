@@ -824,6 +824,11 @@
       <input type="hidden" name="intro_style" :value="form.intro_style">
       <input type="hidden" name="intro_align" :value="form.intro_align">
       <input type="hidden" name="intro_image" :value="form.intro_image">
+      <input type="hidden" name="intro_banner_theme" :value="form.intro_banner_theme">
+      <input type="hidden" name="intro_banner_size" :value="form.intro_banner_size">
+      <input type="hidden" name="intro_bg_color" :value="form.intro_bg_color">
+      <input type="hidden" name="intro_text_color" :value="form.intro_text_color">
+      <input type="hidden" name="intro_logo" :value="form.intro_logo">
       <div class="spec-form-field">
         <label class="spec-form-label">{{ self.t("admin-landing-intro-style") }}</label>
         <div class="seg-control seg-control--full" role="group" aria-label="{{ self.t("admin-landing-intro-style") }}">
@@ -859,6 +864,143 @@
           </button>
         </div>
         <div class="spec-form-help">{{ self.t("admin-landing-intro-image-help") }}</div>
+      </div>
+
+      <div x-show="pvIntroStyle() === 'banner'" x-cloak>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="spec-form-field">
+            <label class="spec-form-label">{{ self.t("admin-landing-banner-theme") }}</label>
+            <div class="seg-control seg-control--full" role="group" aria-label="{{ self.t("admin-landing-banner-theme") }}">
+              <button type="button" :class="{ 'is-active': pvBannerTheme() === 'accent' }" @click="form.intro_banner_theme = ''">{{ self.t("admin-landing-banner-theme-accent") }}</button>
+              <button type="button" :class="{ 'is-active': pvBannerTheme() === 'subtle' }" @click="form.intro_banner_theme = 'subtle'">{{ self.t("admin-landing-banner-theme-subtle") }}</button>
+              <button type="button" :class="{ 'is-active': pvBannerTheme() === 'solid' }" @click="form.intro_banner_theme = 'solid'">{{ self.t("admin-landing-banner-theme-solid") }}</button>
+            </div>
+          </div>
+          <div class="spec-form-field">
+            <label class="spec-form-label">{{ self.t("admin-landing-banner-size") }}</label>
+            <div class="seg-control seg-control--full" role="group" aria-label="{{ self.t("admin-landing-banner-size") }}">
+              <button type="button" :class="{ 'is-active': pvBannerSize() === 'compact' }" @click="form.intro_banner_size = 'compact'">{{ self.t("admin-landing-banner-size-compact") }}</button>
+              <button type="button" :class="{ 'is-active': pvBannerSize() === 'normal' }" @click="form.intro_banner_size = ''">{{ self.t("admin-landing-banner-size-normal") }}</button>
+              <button type="button" :class="{ 'is-active': pvBannerSize() === 'spacious' }" @click="form.intro_banner_size = 'spacious'">{{ self.t("admin-landing-banner-size-spacious") }}</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div class="spec-form-field">
+            <div class="spec-form-label" style="display:flex;align-items:center;justify-content:space-between">
+              <span>{{ self.t("admin-landing-banner-bg-color") }}</span>
+              <button type="button" class="admin-nav-link" x-show="form.intro_bg_color" @click="clearBannerBg()"
+                      aria-label="{{ self.t("admin-landing-banner-color-clear") }}" title="{{ self.t("admin-landing-banner-color-clear") }}">
+                <i class="ti ti-x" aria-hidden="true"></i>
+              </button>
+            </div>
+            <div class="color-input" style="gap:6px">
+              <input type="color" :value="bannerBg1 || '#ea580c'"
+                     @input="setBannerBg($event.target.value, bannerBg2)"
+                     title="{{ self.t("admin-landing-banner-bg-color") }}">
+              <input type="color" :value="bannerBg2 || bannerBg1 || '#c2410c'"
+                     @input="setBannerBg(bannerBg1 || '#ea580c', $event.target.value)"
+                     title="{{ self.t("admin-landing-banner-bg-grad") }}">
+              <input type="text" x-model="form.intro_bg_color" placeholder="{{ self.t("admin-landing-banner-color-auto") }}"
+                     class="spec-form-input spec-form-input--mono">
+            </div>
+          </div>
+          <div class="spec-form-field">
+            <div class="spec-form-label" style="display:flex;align-items:center;justify-content:space-between">
+              <span>{{ self.t("admin-landing-banner-text-color") }}</span>
+              <button type="button" class="admin-nav-link" x-show="form.intro_text_color" @click="form.intro_text_color = ''"
+                      aria-label="{{ self.t("admin-landing-banner-color-clear") }}" title="{{ self.t("admin-landing-banner-color-clear") }}">
+                <i class="ti ti-x" aria-hidden="true"></i>
+              </button>
+            </div>
+            <div class="color-input">
+              <input type="color" :value="form.intro_text_color || '#18181b'"
+                     @input="form.intro_text_color = $event.target.value">
+              <input type="text" x-model="form.intro_text_color" placeholder="{{ self.t("admin-landing-banner-color-auto") }}"
+                     class="spec-form-input spec-form-input--mono">
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div class="spec-form-field">
+            <label class="spec-form-label">{{ self.t("admin-landing-banner-eyebrow") }}</label>
+            <input type="text" name="intro_eyebrow" x-model="form.intro_eyebrow"
+                   value="{{ form.intro_eyebrow }}"
+                   placeholder="{{ self.t("admin-landing-banner-eyebrow-placeholder") }}"
+                   class="spec-form-input">
+          </div>
+          <div class="spec-form-field">
+            <label class="spec-form-label">{{ self.t("admin-landing-banner-title") }}</label>
+            <input type="text" name="intro_title" x-model="form.intro_title"
+                   value="{{ form.intro_title }}"
+                   placeholder="{{ self.t("admin-landing-banner-title-placeholder") }}"
+                   class="spec-form-input">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div class="spec-form-field">
+            <label class="spec-form-label">{{ self.t("admin-landing-banner-cta-label") }}</label>
+            <input type="text" name="intro_cta_label" x-model="form.intro_cta_label"
+                   value="{{ form.intro_cta_label }}"
+                   placeholder="{{ self.t("admin-landing-banner-cta-label-placeholder") }}"
+                   class="spec-form-input">
+          </div>
+          <div class="spec-form-field">
+            <label class="spec-form-label">{{ self.t("admin-landing-banner-cta-url") }}</label>
+            <input type="text" name="intro_cta_url" x-model="form.intro_cta_url"
+                   value="{{ form.intro_cta_url }}"
+                   placeholder="#catalogo"
+                   class="spec-form-input spec-form-input--mono">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div class="spec-form-field">
+            <label class="spec-form-label">{{ self.t("admin-landing-banner-top-link-label") }}</label>
+            <input type="text" name="intro_top_link_label" x-model="form.intro_top_link_label"
+                   value="{{ form.intro_top_link_label }}"
+                   placeholder="{{ self.t("admin-landing-banner-top-link-placeholder") }}"
+                   class="spec-form-input">
+          </div>
+          <div class="spec-form-field">
+            <label class="spec-form-label">{{ self.t("admin-landing-banner-top-link-url") }}</label>
+            <input type="text" name="intro_top_link_url" x-model="form.intro_top_link_url"
+                   value="{{ form.intro_top_link_url }}"
+                   placeholder="https://..."
+                   class="spec-form-input spec-form-input--mono">
+          </div>
+        </div>
+
+        <div class="spec-form-field">
+          <label class="spec-form-label">{{ self.t("admin-landing-banner-logo") }}</label>
+          <div class="landing-logo-image-row">
+            <img :src="assetUrl(introLogoUrl())" alt="" class="landing-logo-thumb" x-show="form.intro_logo" style="flex:none">
+            <button type="button" class="admin-login-btn landing-logo-pick"
+                    @click="openImagePicker((v) => setIntroLogo(v), introLogoUrl())">
+              <i class="ti ti-photo" aria-hidden="true"></i>
+              {{ self.t("spec-form-choose-image") }}
+            </button>
+            <span class="spec-form-input--mono text-xs" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                  x-show="form.intro_logo" x-text="form.intro_logo"></span>
+            <button type="button" class="admin-nav-link" x-show="form.intro_logo" @click="form.intro_logo = ''"
+                    aria-label="{{ self.t("admin-landing-intro-image-clear") }}" title="{{ self.t("admin-landing-intro-image-clear") }}">
+              <i class="ti ti-x" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div class="spec-form-help">{{ self.t("admin-landing-banner-logo-help") }}</div>
+        </div>
+
+        <div class="spec-form-field">
+          <label class="spec-form-label">{{ self.t("admin-landing-banner-quick-links") }}</label>
+          <input type="text" name="intro_quick_links" x-model="form.intro_quick_links"
+                 value="{{ form.intro_quick_links }}"
+                 placeholder="{{ self.t("admin-landing-banner-quick-links-placeholder") }}"
+                 class="spec-form-input">
+          <div class="spec-form-help">{{ self.t("admin-landing-banner-quick-links-help") }}</div>
+        </div>
       </div>
 
       <div class="spec-form-section-title">{{ self.t("admin-landing-intro") }}</div>
@@ -1098,11 +1240,44 @@
           {# Intro style (#1065): pvIntroClass() adds is-banner / is-card /
              is-center / has-image; pvIntroBg() is the banner image, the
              one inline value (mirrors the portal). #}
-          <p class="landing-preview-intro"
-             x-html="pvIntroHtml() || $el.dataset.placeholder"
-             data-placeholder="{{ self.t("admin-landing-preview-empty") }}"
-             :class="pvIntroClass()"
-             :style="pvIntroBg()"></p>
+          <div class="landing-preview-intro"
+               :class="pvIntroClass()"
+               :style="pvIntroBg()">
+            <template x-if="pvIntroStyle() === 'banner' && (pvEyebrows().length || (form.intro_top_link_label && form.intro_top_link_url))">
+              <div class="landing-preview-banner-topbar">
+                <div class="landing-banner__badges">
+                  <template x-for="(b, idx) in pvEyebrows()" :key="idx">
+                    <span class="landing-preview-banner-eyebrow" x-text="b"></span>
+                  </template>
+                </div>
+                <template x-if="form.intro_top_link_label && form.intro_top_link_url">
+                  <span class="landing-preview-banner-toplink" x-text="form.intro_top_link_label + ' ↗'"></span>
+                </template>
+              </div>
+            </template>
+            <div class="landing-preview-banner-main">
+              <div style="flex:1;min-width:0">
+                <template x-if="pvIntroStyle() === 'banner' && form.intro_title">
+                  <div class="landing-preview-banner-title" x-text="form.intro_title"></div>
+                </template>
+                <div x-html="pvIntroHtml() || ((pvIntroStyle() === 'banner' && (form.intro_title || form.intro_eyebrow || form.intro_logo)) ? '' : $el.dataset.placeholder)"
+                     data-placeholder="{{ self.t("admin-landing-preview-empty") }}"></div>
+              </div>
+              <template x-if="pvIntroStyle() === 'banner' && form.intro_logo">
+                <img :src="assetUrl(introLogoUrl())" alt="" class="landing-preview-banner-logo">
+              </template>
+            </div>
+            <template x-if="pvIntroStyle() === 'banner' && form.intro_cta_label && form.intro_cta_url">
+              <div class="landing-preview-banner-cta" x-text="form.intro_cta_label + ' →'"></div>
+            </template>
+            <template x-if="pvIntroStyle() === 'banner' && pvQuickLinks().length">
+              <div class="landing-preview-banner-chips">
+                <template x-for="(chip, idx) in pvQuickLinks()" :key="idx">
+                  <span class="landing-preview-banner-chip" x-text="chip"></span>
+                </template>
+              </div>
+            </template>
+          </div>
           {# Search pill honours the Visible-search toggle. #}
           <div class="landing-preview-mockfilter" x-show="!!form.show_search" x-cloak><i class="ti ti-search" aria-hidden="true"></i><span class="lp-search-ph"></span></div>
 
@@ -1287,6 +1462,8 @@ window.ruscker.landingForm = (initial, logoImages) => ({
   bgMode: (initial.header_bg || '').trim()
     ? window.ruscker.bgMode(initial.header_bg)
     : 'preset',
+  bannerBg1: ((initial.intro_bg_color || '').match(/#[0-9a-fA-F]{3,8}/g) || [])[0] || '',
+  bannerBg2: ((initial.intro_bg_color || '').match(/#[0-9a-fA-F]{3,8}/g) || [])[1] || '',
   // Seed the builders from the saved gradients (not the default) so
   // editing a saved gradient modifies it in place (#720). gradDark only
   // writes header_bg_dark when touched — untouched means "inherit".
@@ -1514,6 +1691,14 @@ window.ruscker.landingForm = (initial, logoImages) => ({
     const s = this.form.intro_style;
     return s === 'banner' || s === 'card' ? s : 'text';
   },
+  pvBannerTheme() {
+    const t = this.form.intro_banner_theme;
+    return t === 'solid' || t === 'subtle' ? t : 'accent';
+  },
+  pvBannerSize() {
+    const z = this.form.intro_banner_size;
+    return z === 'compact' || z === 'spacious' ? z : 'normal';
+  },
   pvIntroAlign() {
     const a = this.form.intro_align;
     if (a === 'left' || a === 'center') return a;
@@ -1527,14 +1712,52 @@ window.ruscker.landingForm = (initial, logoImages) => ({
     const p = '/assets/img/';
     this.form.intro_image = (v || '').indexOf(p) === 0 ? v.slice(p.length) : '';
   },
+  introLogoUrl() {
+    return this.form.intro_logo ? '/assets/img/' + this.form.intro_logo : '';
+  },
+  setIntroLogo(v) {
+    const p = '/assets/img/';
+    this.form.intro_logo = (v || '').indexOf(p) === 0 ? v.slice(p.length) : '';
+  },
+  setBannerBg(c1, c2) {
+    this.bannerBg1 = c1 || '';
+    this.bannerBg2 = c2 || '';
+    if (this.bannerBg1 && this.bannerBg2 && this.bannerBg1 !== this.bannerBg2) {
+      this.form.intro_bg_color = 'linear-gradient(135deg, ' + this.bannerBg1 + ' 0%, ' + this.bannerBg2 + ' 100%)';
+    } else {
+      this.form.intro_bg_color = this.bannerBg1;
+    }
+  },
+  clearBannerBg() {
+    this.bannerBg1 = '';
+    this.bannerBg2 = '';
+    this.form.intro_bg_color = '';
+  },
+  pvEyebrows() {
+    return (this.form.intro_eyebrow || '').split('|').map(s => s.trim()).filter(Boolean);
+  },
+  pvQuickLinks() {
+    return (this.form.intro_quick_links || '')
+      .split('|')
+      .map(s => s.split('=>')[0].trim())
+      .filter(Boolean);
+  },
   pvIntroClass() {
     const style = this.pvIntroStyle();
     const c = [];
-    if (!this.previewIntro()) c.push('opacity-40', 'italic');
+    const hasBannerContent = style === 'banner' && (this.form.intro_eyebrow || this.form.intro_title || this.form.intro_logo || this.form.intro_top_link_label || this.form.intro_quick_links);
+    if (!this.previewIntro() && !hasBannerContent) c.push('opacity-40', 'italic');
     if (style === 'banner') {
       c.push('is-banner');
       if (this.pvIntroAlign() === 'left') c.push('is-left');
       if (this.form.intro_image) c.push('has-image');
+      const bt = this.pvBannerTheme();
+      if (bt === 'solid') c.push('is-solid');
+      if (bt === 'subtle') c.push('is-subtle');
+      const bs = this.pvBannerSize();
+      if (bs === 'compact') c.push('is-compact');
+      if (bs === 'spacious') c.push('is-spacious');
+      if ((this.form.intro_bg_color || '').trim()) c.push('has-custom-bg');
     } else if (style === 'card') {
       c.push('is-card');
       if (this.pvIntroAlign() === 'center') c.push('is-center');
@@ -1542,9 +1765,19 @@ window.ruscker.landingForm = (initial, logoImages) => ({
     return c.join(' ');
   },
   pvIntroBg() {
-    if (this.pvIntroStyle() !== 'banner' || !this.form.intro_image) return '';
-    const url = this.assetUrl('/assets/img/' + encodeURIComponent(this.form.intro_image));
-    return "background-image:url('" + url + "')";
+    if (this.pvIntroStyle() !== 'banner') return '';
+    const parts = [];
+    if (this.form.intro_image) {
+      const url = this.assetUrl('/assets/img/' + encodeURIComponent(this.form.intro_image));
+      parts.push("background-image:url('" + url + "')");
+    }
+    if ((this.form.intro_bg_color || '').trim()) {
+      parts.push('--banner-bg:' + this.form.intro_bg_color.trim());
+    }
+    if ((this.form.intro_text_color || '').trim()) {
+      parts.push('--banner-fg:' + this.form.intro_text_color.trim());
+    }
+    return parts.join(';');
   },
   previewIntro() {
     const code = "{{ locale.code() }}";

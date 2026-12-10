@@ -59,6 +59,18 @@ pub async fn fetch(db: &ConfigDb) -> Result<LandingCustomization> {
         intro_style: Option<String>,
         intro_align: Option<String>,
         intro_image: Option<String>,
+        intro_eyebrow: Option<String>,
+        intro_title: Option<String>,
+        intro_cta_label: Option<String>,
+        intro_cta_url: Option<String>,
+        intro_banner_theme: Option<String>,
+        intro_banner_size: Option<String>,
+        intro_bg_color: Option<String>,
+        intro_text_color: Option<String>,
+        intro_logo: Option<String>,
+        intro_top_link_label: Option<String>,
+        intro_top_link_url: Option<String>,
+        intro_quick_links: Option<String>,
         login_layout: Option<String>,
         login_image: Option<String>,
         analytics_provider: Option<String>,
@@ -74,6 +86,9 @@ pub async fn fetch(db: &ConfigDb) -> Result<LandingCustomization> {
                 card_cover_default, card_cover_default_dark,
                 catalog_layout, catalog_density, catalog_sections_by,
                 intro_style, intro_align, intro_image,
+                intro_eyebrow, intro_title, intro_cta_label, intro_cta_url,
+                intro_banner_theme, intro_banner_size, intro_bg_color, intro_text_color,
+                intro_logo, intro_top_link_label, intro_top_link_url, intro_quick_links,
                 login_layout, login_image,
                 analytics_provider, analytics_key
            FROM landing_customization WHERE id = 1";
@@ -111,6 +126,18 @@ pub async fn fetch(db: &ConfigDb) -> Result<LandingCustomization> {
                 intro_style: r.intro_style,
                 intro_align: r.intro_align,
                 intro_image: r.intro_image,
+                intro_eyebrow: r.intro_eyebrow,
+                intro_title: r.intro_title,
+                intro_cta_label: r.intro_cta_label,
+                intro_cta_url: r.intro_cta_url,
+                intro_banner_theme: r.intro_banner_theme,
+                intro_banner_size: r.intro_banner_size,
+                intro_bg_color: r.intro_bg_color,
+                intro_text_color: r.intro_text_color,
+                intro_logo: r.intro_logo,
+                intro_top_link_label: r.intro_top_link_label,
+                intro_top_link_url: r.intro_top_link_url,
+                intro_quick_links: r.intro_quick_links,
                 login_layout: r.login_layout,
                 login_image: r.login_image,
                 seo_title: r.seo_title,
@@ -222,6 +249,12 @@ pub(crate) async fn update_in_tx(
                 header_bg_dark = ?, header_fg_dark = ?,
                 card_cover_default_dark = ?, catalog_sections_by = ?,
                 intro_style = ?, intro_align = ?, intro_image = ?,
+                intro_eyebrow = ?, intro_title = ?,
+                intro_cta_label = ?, intro_cta_url = ?,
+                intro_banner_theme = ?, intro_banner_size = ?,
+                intro_bg_color = ?, intro_text_color = ?,
+                intro_logo = ?, intro_top_link_label = ?,
+                intro_top_link_url = ?, intro_quick_links = ?,
                 login_layout = ?, login_image = ?,
                 updated_at = ?
           WHERE id = 1",
@@ -262,6 +295,18 @@ pub(crate) async fn update_in_tx(
     .bind(none_if_empty(&lc.intro_style))
     .bind(none_if_empty(&lc.intro_align))
     .bind(none_if_empty(&lc.intro_image))
+    .bind(none_if_empty(&lc.intro_eyebrow))
+    .bind(none_if_empty(&lc.intro_title))
+    .bind(none_if_empty(&lc.intro_cta_label))
+    .bind(none_if_empty(&lc.intro_cta_url))
+    .bind(none_if_empty(&lc.intro_banner_theme))
+    .bind(none_if_empty(&lc.intro_banner_size))
+    .bind(none_if_empty(&lc.intro_bg_color))
+    .bind(none_if_empty(&lc.intro_text_color))
+    .bind(none_if_empty(&lc.intro_logo))
+    .bind(none_if_empty(&lc.intro_top_link_label))
+    .bind(none_if_empty(&lc.intro_top_link_url))
+    .bind(none_if_empty(&lc.intro_quick_links))
     .bind(none_if_empty(&lc.login_layout))
     .bind(none_if_empty(&lc.login_image))
     .bind(now)
@@ -311,8 +356,14 @@ pub(crate) async fn update_in_tx_pg(
                 header_bg_dark = $30, header_fg_dark = $31,
                 card_cover_default_dark = $32, catalog_sections_by = $33,
                 intro_style = $34, intro_align = $35, intro_image = $36,
-                login_layout = $37, login_image = $38,
-                updated_at = $39
+                intro_eyebrow = $37, intro_title = $38,
+                intro_cta_label = $39, intro_cta_url = $40,
+                intro_banner_theme = $41, intro_banner_size = $42,
+                intro_bg_color = $43, intro_text_color = $44,
+                intro_logo = $45, intro_top_link_label = $46,
+                intro_top_link_url = $47, intro_quick_links = $48,
+                login_layout = $49, login_image = $50,
+                updated_at = $51
           WHERE id = 1",
     )
     .bind(none_if_empty(&lc.header_bg))
@@ -351,6 +402,18 @@ pub(crate) async fn update_in_tx_pg(
     .bind(none_if_empty(&lc.intro_style))
     .bind(none_if_empty(&lc.intro_align))
     .bind(none_if_empty(&lc.intro_image))
+    .bind(none_if_empty(&lc.intro_eyebrow))
+    .bind(none_if_empty(&lc.intro_title))
+    .bind(none_if_empty(&lc.intro_cta_label))
+    .bind(none_if_empty(&lc.intro_cta_url))
+    .bind(none_if_empty(&lc.intro_banner_theme))
+    .bind(none_if_empty(&lc.intro_banner_size))
+    .bind(none_if_empty(&lc.intro_bg_color))
+    .bind(none_if_empty(&lc.intro_text_color))
+    .bind(none_if_empty(&lc.intro_logo))
+    .bind(none_if_empty(&lc.intro_top_link_label))
+    .bind(none_if_empty(&lc.intro_top_link_url))
+    .bind(none_if_empty(&lc.intro_quick_links))
     .bind(none_if_empty(&lc.login_layout))
     .bind(none_if_empty(&lc.login_image))
     .bind(now)

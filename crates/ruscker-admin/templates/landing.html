@@ -95,7 +95,66 @@
 <main class="flex-1 px-6 py-6 max-w-6xl mx-auto w-full cover-{{ card_cover }}"
       x-data="ruscker.landing()" x-cloak>
 
-  {% if !intro.is_empty() %}
+  {% if has_banner_extras %}
+    <section class="landing-intro{{ intro_class }}"{% if !intro_inline_style.is_empty() %} style="{{ intro_inline_style }}"{% endif %}>
+      <div class="landing-banner__inner{% if !intro_logo_url.is_empty() %} has-logo{% endif %}">
+        {% if !intro_eyebrows.is_empty() || (!intro_top_link_label.is_empty() && !intro_top_link_url.is_empty()) %}
+          <div class="landing-banner__topbar">
+            {% if !intro_eyebrows.is_empty() %}
+              <div class="landing-banner__badges">
+                {% for badge in intro_eyebrows %}
+                  <span class="landing-banner__eyebrow{% if loop.index0 > 0 %} is-secondary{% endif %}">{{ badge }}</span>
+                {% endfor %}
+              </div>
+            {% else %}
+              <span></span>
+            {% endif %}
+            {% if !intro_top_link_label.is_empty() && !intro_top_link_url.is_empty() %}
+              <a class="landing-banner__top-link" href="{{ intro_top_link_url }}">{{ intro_top_link_label }} <i class="ti ti-external-link" aria-hidden="true"></i></a>
+            {% endif %}
+          </div>
+        {% endif %}
+
+        <div class="landing-banner__main">
+          <div class="landing-banner__copy">
+            {% if !intro_title.is_empty() %}
+              <h2 class="landing-banner__title">{{ intro_title }}</h2>
+            {% endif %}
+            {% if !intro.is_empty() %}
+              <p class="landing-banner__body">{{ intro|safe }}</p>
+            {% endif %}
+          </div>
+          {% if !intro_logo_url.is_empty() %}
+            <div class="landing-banner__logo-wrap">
+              <img src="{{ intro_logo_url }}" alt="" class="landing-banner__logo">
+            </div>
+          {% endif %}
+        </div>
+
+        {% if (!intro_cta_label.is_empty() && !intro_cta_url.is_empty()) || !intro_quick_links.is_empty() %}
+          <div class="landing-banner__bottom">
+            {% if !intro_cta_label.is_empty() && !intro_cta_url.is_empty() %}
+              <a class="landing-banner__cta" href="{{ intro_cta_url }}">{{ intro_cta_label }} <i class="ti ti-arrow-right" aria-hidden="true"></i></a>
+            {% endif %}
+            {% if !intro_quick_links.is_empty() %}
+              <div class="landing-banner__quick">
+                <span class="landing-banner__quick-label">{{ self.t("landing-banner-quick-access") }}</span>
+                <div class="landing-banner__quick-list">
+                  {% for item in intro_quick_links %}
+                    {% if !item.url.is_empty() %}
+                      <a class="landing-banner__chip" href="{{ item.url }}">{{ item.label }}</a>
+                    {% else %}
+                      <button type="button" class="landing-banner__chip" @click="search = '{{ item.label }}'">{{ item.label }}</button>
+                    {% endif %}
+                  {% endfor %}
+                </div>
+              </div>
+            {% endif %}
+          </div>
+        {% endif %}
+      </div>
+    </section>
+  {% else if !intro.is_empty() %}
     {# Operator-authored intro (per landing-customization.intro). A
        stable class (#805) instead of utility soup: full container
        width, justified with per-language hyphenation — it used to cap
@@ -105,9 +164,9 @@
        in crate::markdown, so |safe never sees raw operator HTML.
        Style modifiers (#1065): `intro_class` is empty for the default
        `text` style (byte-identical markup), else `--banner`/`--card` +
-       alignment. Only the banner image URL is inline (percent-encoded);
-       every theme colour, the image overlay included, is in input.css. #}
-    <p class="landing-intro{{ intro_class }}"{% if !intro_bg_url.is_empty() %} style="background-image:url('{{ intro_bg_url }}')"{% endif %}>
+       alignment. Only the banner image URL / custom banner color tokens
+       go inline; theme-aware colours live in input.css. #}
+    <p class="landing-intro{{ intro_class }}"{% if !intro_inline_style.is_empty() %} style="{{ intro_inline_style }}"{% endif %}>
       {{ intro|safe }}
     </p>
   {% endif %}

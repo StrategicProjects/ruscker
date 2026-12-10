@@ -655,3 +655,34 @@ async fn intro_banner_image_is_inline_encoded_and_only_when_set() {
     assert!(!evil.contains("background-image:url("));
     assert!(!evil.contains("has-image"));
 }
+
+#[tokio::test]
+async fn intro_banner_direct_customization_renders_variants_and_structure() {
+    let body = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-banner-theme: solid\n    intro-banner-size: spacious\n    intro-bg-color: \"linear-gradient(135deg, #f95b0d 0%, #c93d07 100%)\"\n    intro-text-color: \"#ffffff\"\n    intro-eyebrow: \"Governo de Pernambuco | SEPLAG-PE\"\n    intro-title: \"Aurora Desenvolvimento Regional\"\n    intro-cta-label: \"Explorar\"\n    intro-cta-url: \"#catalogo\"\n    intro-logo: \"brasao.png\"\n    intro-top-link-label: \"Hub SEPLAG Digital\"\n    intro-top-link-url: \"https://seplag.pe.gov.br\"\n    intro-quick-links: \"Recife | Caruaru => https://example.com\"\n",
+    ))
+    .await;
+    assert!(body.contains("landing-intro--banner-solid"));
+    assert!(body.contains("landing-intro--banner-spacious"));
+    assert!(body.contains("has-custom-bg"));
+    assert!(body.contains("has-custom-fg"));
+    assert!(body.contains("--banner-bg:linear-gradient(135deg, #f95b0d 0%, #c93d07 100%)"));
+    assert!(body.contains("--banner-fg:#ffffff"));
+    assert!(body.contains("<span class=\"landing-banner__eyebrow\">Governo de Pernambuco</span>"));
+    assert!(body.contains("<span class=\"landing-banner__eyebrow is-secondary\">SEPLAG-PE</span>"));
+    assert!(body.contains("<h2 class=\"landing-banner__title\">Aurora Desenvolvimento Regional</h2>"));
+    assert!(body.contains("<a class=\"landing-banner__cta\" href=\"#catalogo\">Explorar"));
+    assert!(body.contains("landing-banner__logo"));
+    assert!(body.contains("/assets/img/brasao.png"));
+    assert!(body.contains("Hub SEPLAG Digital"));
+    assert!(body.contains("@click=\"search = 'Recife'\""));
+    assert!(body.contains("href=\"https://example.com\""));
+
+    // Unsafe CTA URL scheme must be dropped.
+    let xss = render_yaml(&intro_yaml(
+        "    intro-style: banner\n    intro-cta-label: \"Bad\"\n    intro-cta-url: \"javascript:alert(1)\"\n",
+    ))
+    .await;
+    assert!(!xss.contains("landing-banner__cta"));
+    assert!(!xss.contains("javascript:alert"));
+}

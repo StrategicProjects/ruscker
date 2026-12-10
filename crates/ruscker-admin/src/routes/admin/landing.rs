@@ -143,6 +143,30 @@ pub struct LandingForm {
     pub intro_align: String,
     #[serde(default)]
     pub intro_image: String,
+    #[serde(default)]
+    pub intro_eyebrow: String,
+    #[serde(default)]
+    pub intro_title: String,
+    #[serde(default)]
+    pub intro_cta_label: String,
+    #[serde(default)]
+    pub intro_cta_url: String,
+    #[serde(default)]
+    pub intro_banner_theme: String,
+    #[serde(default)]
+    pub intro_banner_size: String,
+    #[serde(default)]
+    pub intro_bg_color: String,
+    #[serde(default)]
+    pub intro_text_color: String,
+    #[serde(default)]
+    pub intro_logo: String,
+    #[serde(default)]
+    pub intro_top_link_label: String,
+    #[serde(default)]
+    pub intro_top_link_url: String,
+    #[serde(default)]
+    pub intro_quick_links: String,
     // Sign-in page layout (#1083): ``|`split`|`minimal` (blank ⇒ card)
     // and the split layout's Media-library image filename.
     #[serde(default)]
@@ -210,6 +234,18 @@ impl LandingForm {
             intro_style: lc.intro_style.clone().unwrap_or_default(),
             intro_align: lc.intro_align.clone().unwrap_or_default(),
             intro_image: lc.intro_image.clone().unwrap_or_default(),
+            intro_eyebrow: lc.intro_eyebrow.clone().unwrap_or_default(),
+            intro_title: lc.intro_title.clone().unwrap_or_default(),
+            intro_cta_label: lc.intro_cta_label.clone().unwrap_or_default(),
+            intro_cta_url: lc.intro_cta_url.clone().unwrap_or_default(),
+            intro_banner_theme: lc.intro_banner_theme.clone().unwrap_or_default(),
+            intro_banner_size: lc.intro_banner_size.clone().unwrap_or_default(),
+            intro_bg_color: lc.intro_bg_color.clone().unwrap_or_default(),
+            intro_text_color: lc.intro_text_color.clone().unwrap_or_default(),
+            intro_logo: lc.intro_logo.clone().unwrap_or_default(),
+            intro_top_link_label: lc.intro_top_link_label.clone().unwrap_or_default(),
+            intro_top_link_url: lc.intro_top_link_url.clone().unwrap_or_default(),
+            intro_quick_links: lc.intro_quick_links.clone().unwrap_or_default(),
             login_layout: lc.login_layout.clone().unwrap_or_default(),
             login_image: lc.login_image.clone().unwrap_or_default(),
             seo_title: lc.seo_title.clone().unwrap_or_default(),
@@ -305,6 +341,28 @@ impl LandingForm {
                 _ => None,
             },
             intro_image: intro_image_filename(&self.intro_image),
+            intro_eyebrow: empty_to_none(self.intro_eyebrow),
+            intro_title: empty_to_none(self.intro_title),
+            intro_cta_label: empty_to_none(self.intro_cta_label),
+            intro_cta_url: empty_to_none(self.intro_cta_url)
+                .filter(|u| ruscker_config::schema::is_safe_cta_url(u)),
+            intro_banner_theme: match self.intro_banner_theme.trim() {
+                "solid" => Some("solid".into()),
+                "subtle" => Some("subtle".into()),
+                _ => None,
+            },
+            intro_banner_size: match self.intro_banner_size.trim() {
+                "compact" => Some("compact".into()),
+                "spacious" => Some("spacious".into()),
+                _ => None,
+            },
+            intro_bg_color: empty_to_none(self.intro_bg_color),
+            intro_text_color: empty_to_none(self.intro_text_color),
+            intro_logo: intro_image_filename(&self.intro_logo),
+            intro_top_link_label: empty_to_none(self.intro_top_link_label),
+            intro_top_link_url: empty_to_none(self.intro_top_link_url)
+                .filter(|u| ruscker_config::schema::is_safe_cta_url(u)),
+            intro_quick_links: empty_to_none(self.intro_quick_links),
             login_layout: match self.login_layout.trim() {
                 "split" => Some("split".into()),
                 "minimal" => Some("minimal".into()),
@@ -455,6 +513,18 @@ async fn reset_appearance(
     lc.intro_style = None;
     lc.intro_align = None;
     lc.intro_image = None;
+    lc.intro_eyebrow = None;
+    lc.intro_title = None;
+    lc.intro_cta_label = None;
+    lc.intro_cta_url = None;
+    lc.intro_banner_theme = None;
+    lc.intro_banner_size = None;
+    lc.intro_bg_color = None;
+    lc.intro_text_color = None;
+    lc.intro_logo = None;
+    lc.intro_top_link_label = None;
+    lc.intro_top_link_url = None;
+    lc.intro_quick_links = None;
     lc.login_layout = None;
     lc.login_image = None;
     lc.logo_mode = None;

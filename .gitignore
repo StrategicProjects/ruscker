@@ -48,3 +48,13 @@ CLAUDE.md
 
 # mdBook generated site
 /book/book/
+.Rproj.user
+
+# Google Antigravity (uso local)
+AGENTS.md
+.antigravityignore
+.antigravity/
+
+# Local dev runner (Windows)
+dev-run.bat
+local-data/

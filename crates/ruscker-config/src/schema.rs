@@ -672,6 +672,59 @@ pub struct LandingCustomization {
     #[serde(default, rename = "intro-image")]
     pub intro_image: Option<String>,
 
+    /// Optional eyebrow / badge text shown above the `banner` title.
+    #[serde(default, rename = "intro-eyebrow", skip_serializing_if = "Option::is_none")]
+    pub intro_eyebrow: Option<String>,
+
+    /// Optional headline shown inside the `banner` above the intro text.
+    #[serde(default, rename = "intro-title", skip_serializing_if = "Option::is_none")]
+    pub intro_title: Option<String>,
+
+    /// Optional call-to-action button label inside the `banner`.
+    #[serde(default, rename = "intro-cta-label", skip_serializing_if = "Option::is_none")]
+    pub intro_cta_label: Option<String>,
+
+    /// Optional call-to-action button URL inside the `banner`
+    /// (`http://`, `https://`, `/`, or `#` fragment).
+    #[serde(default, rename = "intro-cta-url", skip_serializing_if = "Option::is_none")]
+    pub intro_cta_url: Option<String>,
+
+    /// Visual variant for the `banner` intro style: `"accent"` (default),
+    /// `"subtle"`, or `"solid"`.
+    #[serde(default, rename = "intro-banner-theme", skip_serializing_if = "Option::is_none")]
+    pub intro_banner_theme: Option<String>,
+
+    /// Vertical padding preset for the `banner` intro style: `"compact"`,
+    /// `"normal"` (default), or `"spacious"`.
+    #[serde(default, rename = "intro-banner-size", skip_serializing_if = "Option::is_none")]
+    pub intro_banner_size: Option<String>,
+
+    /// Optional custom background color/gradient for the `banner` intro style.
+    #[serde(default, rename = "intro-bg-color", skip_serializing_if = "Option::is_none")]
+    pub intro_bg_color: Option<String>,
+
+    /// Optional custom text color for the `banner` intro style.
+    #[serde(default, rename = "intro-text-color", skip_serializing_if = "Option::is_none")]
+    pub intro_text_color: Option<String>,
+
+    /// Optional emblem / side logo for the `banner` intro style: a
+    /// Media-library **filename**, served from `/assets/img/<filename>`.
+    #[serde(default, rename = "intro-logo", skip_serializing_if = "Option::is_none")]
+    pub intro_logo: Option<String>,
+
+    /// Optional top-right pill button label inside the `banner`.
+    #[serde(default, rename = "intro-top-link-label", skip_serializing_if = "Option::is_none")]
+    pub intro_top_link_label: Option<String>,
+
+    /// Optional top-right pill button URL inside the `banner`.
+    #[serde(default, rename = "intro-top-link-url", skip_serializing_if = "Option::is_none")]
+    pub intro_top_link_url: Option<String>,
+
+    /// Optional `|`-separated quick-access chips at the bottom of the `banner`.
+    /// Each item is `Label` (filters catalog search) or `Label => URL`.
+    #[serde(default, rename = "intro-quick-links", skip_serializing_if = "Option::is_none")]
+    pub intro_quick_links: Option<String>,
+
     /// Layout of the sign-in page (#1083): `"card"` (default — a centred
     /// card), `"split"` (the form beside a panel with the portal's brand
     /// and an optional image) or `"minimal"` (the form alone, no card).
@@ -920,6 +973,111 @@ impl LandingCustomization {
             .map(str::trim)
             .filter(|s| !s.is_empty())
     }
+    /// Banner visual variant: `accent` (default) | `subtle` | `solid`.
+    pub fn effective_intro_banner_theme(&self) -> &str {
+        match self.intro_banner_theme.as_deref() {
+            Some("solid") => "solid",
+            Some("subtle") => "subtle",
+            _ => "accent",
+        }
+    }
+    /// Banner vertical size preset: `compact` | `normal` (default) | `spacious`.
+    pub fn effective_intro_banner_size(&self) -> &str {
+        match self.intro_banner_size.as_deref() {
+            Some("compact") => "compact",
+            Some("spacious") => "spacious",
+            _ => "normal",
+        }
+    }
+    /// Banner eyebrow / badge text, trimmed; `None` when blank.
+    pub fn effective_intro_eyebrow(&self) -> Option<&str> {
+        self.intro_eyebrow
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+    /// Banner headline, trimmed; `None` when blank.
+    pub fn effective_intro_title(&self) -> Option<&str> {
+        self.intro_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+    /// Banner CTA `(label, url)` when both are non-empty and the URL uses a
+    /// safe scheme (`https://`, `http://`, `/`, or `#`).
+    pub fn effective_intro_cta(&self) -> Option<(&str, &str)> {
+        let label = self
+            .intro_cta_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let url = self
+            .intro_cta_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| is_safe_cta_url(s))?;
+        Some((label, url))
+    }
+    /// Banner side emblem/logo filename, trimmed; `None` when blank.
+    pub fn effective_intro_logo(&self) -> Option<&str> {
+        self.intro_logo
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+    /// Banner top-right pill link `(label, url)` when both are non-empty and safe.
+    pub fn effective_intro_top_link(&self) -> Option<(&str, &str)> {
+        let label = self
+            .intro_top_link_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let url = self
+            .intro_top_link_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| is_safe_cta_url(s))?;
+        Some((label, url))
+    }
+    /// Eyebrow badges split on `|`, trimmed and non-empty.
+    pub fn effective_intro_eyebrows(&self) -> Vec<&str> {
+        self.intro_eyebrow
+            .as_deref()
+            .map(|s| {
+                s.split('|')
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    /// Quick-access chips split on `|`: `(label, Option<safe_url>)`.
+    pub fn effective_intro_quick_links(&self) -> Vec<(String, Option<String>)> {
+        self.intro_quick_links
+            .as_deref()
+            .map(|s| {
+                s.split('|')
+                    .filter_map(|raw| {
+                        let item = raw.trim();
+                        if item.is_empty() {
+                            return None;
+                        }
+                        if let Some((lbl, url)) = item.split_once("=>") {
+                            let lbl = lbl.trim();
+                            let url = url.trim();
+                            if lbl.is_empty() {
+                                return None;
+                            }
+                            let safe = is_safe_cta_url(url).then(|| url.to_string());
+                            Some((lbl.to_string(), safe))
+                        } else {
+                            Some((item.to_string(), None))
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     /// Grouping of the `sections` layout (#1066): `type` (default) |
     /// `subject`. Unknown/absent ⇒ `type`, the pre-#1066 behaviour.
     pub fn effective_catalog_sections_by(&self) -> &str {
@@ -944,6 +1102,23 @@ impl LandingCustomization {
             _ => "none",
         }
     }
+}
+
+/// Validates a banner CTA URL: permits `https://`, `http://`, single-leading-slash
+/// relative paths (`/…`), or in-page anchors (`#…`), rejecting `javascript:`,
+/// `data:`, protocol-relative `//…`, and control characters.
+pub fn is_safe_cta_url(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    if s.starts_with("https://") || s.starts_with("http://") {
+        return true;
+    }
+    if s.starts_with('#') && s.len() > 1 {
+        return true;
+    }
+    s.starts_with('/') && !s.starts_with("//")
 }
 
 /// A logo rendered in the public landing header or footer. See

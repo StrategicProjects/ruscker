@@ -212,6 +212,16 @@ pub async fn confirm_with_recovery_codes(
         }
         ConfigDb::Postgres(pool) => {
             let mut tx = pool.begin().await.context("begin MFA confirm")?;
+            // Lock ORDER: the account row before its factor and recovery
+            // rows. The recovery-code inserts below take a key-share lock on
+            // `users` through the foreign key; a concurrent delete holds
+            // that row and waits for the factor this transaction updated.
+            // Asking for the parent first makes the two queue up.
+            sqlx::query("SELECT 1 FROM users WHERE username = $1 FOR KEY SHARE")
+                .bind(&username)
+                .fetch_optional(&mut *tx)
+                .await
+                .context("lock account before MFA confirm")?;
             let result = sqlx::query(
                 "UPDATE user_mfa
                     SET confirmed_at = $1, updated_at = $2

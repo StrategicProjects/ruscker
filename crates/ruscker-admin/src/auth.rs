@@ -283,12 +283,22 @@ pub trait AdminSessionStore: Send + Sync + std::fmt::Debug {
         self.revoke_by_actor(actor).await;
     }
 
+    /// [`Self::revoke_before_epoch`] for the account `account_id` only:
+    /// the name may pass to another account between the read that found
+    /// `epoch` and this cleanup, and that account's sessions (any epoch) are
+    /// not this one's to remove. Sessions stored without an account id
+    /// (issued by an older version) are treated as this account's.
+    async fn revoke_account_before_epoch(&self, actor: &str, account_id: &str, epoch: i64) {
+        let _ = account_id;
+        self.revoke_before_epoch(actor, epoch).await;
+    }
+
     /// Cleanup after the account `account_id` (which had the username
     /// `actor`) was deleted: drop ITS sessions and leave alone those of a
     /// new account created under the same name, which may already have
     /// signed in. Sessions stored without an account id (issued by an older
-    /// version) go too — they cannot be told apart and the generation check
-    /// refuses them anyway.
+    /// version) go too: they cannot be told apart from the deleted
+    /// account's.
     async fn revoke_account(&self, actor: &str, account_id: &str) {
         let _ = account_id;
         self.revoke_by_actor(actor).await;
@@ -385,6 +395,14 @@ impl AdminSessionStore for InMemoryAdminSessionStore {
     async fn revoke_before_epoch(&self, actor: &str, epoch: i64) {
         self.sessions
             .retain(|_, e| e.actor.as_deref() != Some(actor) || e.epoch >= epoch);
+    }
+
+    async fn revoke_account_before_epoch(&self, actor: &str, account_id: &str, epoch: i64) {
+        self.sessions.retain(|_, e| {
+            e.actor.as_deref() != Some(actor)
+                || e.epoch >= epoch
+                || e.account_id.as_deref().is_some_and(|id| id != account_id)
+        });
     }
 
     async fn revoke_account(&self, actor: &str, account_id: &str) {
@@ -1214,7 +1232,10 @@ pub async fn end_obsolete_sessions(state: &crate::AppState, username: &str, acco
     };
     match current {
         Some((id, _, epoch)) if id == account_id => {
-            state.admin_sessions.revoke_before_epoch(username, epoch).await
+            state
+                .admin_sessions
+                .revoke_account_before_epoch(username, account_id, epoch)
+                .await
         }
         _ => state.admin_sessions.revoke_account(username, account_id).await,
     }
@@ -1496,6 +1517,15 @@ mod tests {
         let new = s.create_at_epoch(Role::Viewer, Some("alice".into()), 0, Some("a-new".into())).await;
         let bob = s.create_at_epoch(Role::Editor, Some("bob".into()), 0, Some("a-old".into())).await;
 
+        // The generation cleanup of the OLD account (it was at 5) must not
+        // take the new account's session either, whatever its epoch.
+        s.revoke_account_before_epoch("alice", "a-old", 5).await;
+        assert!(s.validate(&old).await.is_none(), "the old account's earlier generation");
+        assert!(s.validate(&legacy).await.is_none(), "a session without an id");
+        assert!(s.validate(&new).await.is_some(), "the new account stays signed in");
+
+        let old = s.create_at_epoch(Role::Editor, Some("alice".into()), 4, Some("a-old".into())).await;
+        let legacy = s.create_at_epoch(Role::Editor, Some("alice".into()), 4, None).await;
         s.revoke_account("alice", "a-old").await;
 
         assert!(s.validate(&old).await.is_none(), "the deleted account's session");

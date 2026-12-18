@@ -1199,11 +1199,34 @@ async fn reset_password(
 
 /// MFA reset changes a security control, not ordinary team membership, so it
 /// deliberately remains Admin/break-glass only even for an in-scope user.
+/// What the delete and MFA-reset forms send besides the path: the id of the
+/// account the page SHOWED. The handler's own snapshot only covers the
+/// moment between its read and its write; this covers the time the page sat
+/// open — the name may belong to another account by the time the Admin
+/// confirms. Optional, so a request without it (a script) still works as
+/// before.
+#[derive(Debug, Deserialize, Default)]
+struct ShownAccountForm {
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+impl ShownAccountForm {
+    fn is_other_than(&self, user: &db::users::UserRow) -> bool {
+        self.account_id
+            .as_deref()
+            .is_some_and(|shown| !shown.is_empty() && shown != user.id)
+    }
+}
+
 async fn reset_mfa(
     admin: RequireAdmin,
     State(state): State<AppState>,
     Path(username): Path<String>,
+    form: Result<Form<ShownAccountForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
+    // A request without a form body (a script, an older page) is accepted.
+    let form = form.map(|Form(f)| f).unwrap_or_default();
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
@@ -1214,6 +1237,7 @@ async fn reset_mfa(
     // Admin-only, so there is no scope to decide; the snapshot is for the
     // name being reused: the reset must hit the account that was read.
     let snapshot = match db::users::fetch_with_snapshot(pool, &username).await {
+        Ok(Some((user, _))) if form.is_other_than(&user) => return redirect_flash("stale"),
         Ok(Some((_, snapshot))) => snapshot,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
@@ -1238,7 +1262,10 @@ async fn delete(
     admin: RequireAdmin,
     State(state): State<AppState>,
     Path(username): Path<String>,
+    form: Result<Form<ShownAccountForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
+    // A request without a form body (a script, an older page) is accepted.
+    let form = form.map(|Form(f)| f).unwrap_or_default();
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
@@ -1257,6 +1284,9 @@ async fn delete(
             return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
         }
     };
+    if form.is_other_than(&target) {
+        return redirect_flash("stale");
+    }
     // Last-admin guard: deleting the only admin would lock everyone out.
     if would_strip_last_admin(pool, &username, None).await {
         return redirect_flash("last-admin");

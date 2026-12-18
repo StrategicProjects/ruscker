@@ -2732,3 +2732,61 @@ async fn the_duplicates_filter_keeps_an_explicitly_chosen_order() {
     assert_eq!(order_of(&newest), vec!["b2", "a2", "b1", "a1"]);
     assert!(newest.contains(r#"name="sort" value="created" data-default="email""#));
 }
+
+/// The delete and MFA-reset forms carry the id of the account the page
+/// showed. If the name now belongs to another account (deleted and created
+/// again while the page sat open), the confirmation is refused and the new
+/// account is left alone.
+#[tokio::test]
+async fn delete_and_mfa_reset_refuse_a_page_that_showed_another_account() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool);
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    ruscker_admin::db::users::create(&db, "alice", "ValidPass9!", Role::Viewer, false, &[], None)
+        .await
+        .unwrap();
+    let shown = ruscker_admin::db::users::fetch(&db, "alice").await.unwrap().unwrap();
+    let sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let app = router(state.clone());
+
+    // The pages render the id in both forms.
+    let list = get_body(&app, &sid, "/admin/users").await;
+    assert!(
+        list.contains(&format!(r#"name="account_id" value="{}""#, shown.id)),
+        "delete form carries the account id"
+    );
+
+    // The name changes hands.
+    ruscker_admin::db::users::delete(&db, "alice", None).await.unwrap();
+    ruscker_admin::db::users::create(&db, "alice", "ValidPass9!", Role::Viewer, false, &[], None)
+        .await
+        .unwrap();
+    let new = ruscker_admin::db::users::fetch(&db, "alice").await.unwrap().unwrap();
+    assert_ne!(shown.id, new.id);
+
+    let stale_form = format!("account_id={}", shown.id);
+    let loc = post_form_location(&app, &sid, "/admin/users/alice/delete", &stale_form).await;
+    assert_eq!(loc, "/admin/users?flash=stale");
+    let loc = post_form_location(&app, &sid, "/admin/users/alice/mfa/reset", &stale_form).await;
+    assert_eq!(loc, "/admin/users?flash=stale");
+    assert_eq!(
+        ruscker_admin::db::users::fetch(&db, "alice").await.unwrap().unwrap().id,
+        new.id,
+        "the new account survives"
+    );
+
+    // With the id of the account that is there, the delete goes through.
+    let loc = post_form_location(
+        &app,
+        &sid,
+        "/admin/users/alice/delete",
+        &format!("account_id={}", new.id),
+    )
+    .await;
+    assert_eq!(loc, "/admin/users?flash=deleted");
+}

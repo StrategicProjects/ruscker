@@ -122,6 +122,7 @@
     <p class="text-xs text-[color:var(--text-faint)] mt-1 mb-3">{{ self.t("admin-users-mfa-reset-hint") }}</p>
     <form method="post" action="{{ base }}/admin/users/{{ user.username }}/mfa/reset"
           data-confirm="{{ self.t("admin-users-mfa-reset-confirm") }}">
+      <input type="hidden" name="account_id" value="{{ user.id }}">
       <button type="submit" class="admin-login-btn" style="width:auto;background:var(--danger,#b91c1c)">
         <i class="ti ti-x" aria-hidden="true"></i>
         {{ self.t("admin-users-mfa-reset") }}

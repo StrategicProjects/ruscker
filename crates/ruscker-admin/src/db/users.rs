@@ -179,8 +179,8 @@ pub async fn count_admins(db: &ConfigDb) -> Result<i64> {
 pub async fn counts(db: &ConfigDb, visible_groups: Option<&[String]>) -> Result<UserCounts> {
     const SELECT: &str = "SELECT COUNT(*),
                                  COUNT(CASE WHEN lower(role) = 'admin' THEN 1 END),
-                                 COUNT(CASE WHEN role = 'editor' THEN 1 END),
-                                 COUNT(CASE WHEN role = 'viewer' THEN 1 END),
+                                 COUNT(CASE WHEN lower(role) = 'editor' THEN 1 END),
+                                 COUNT(CASE WHEN lower(role) = 'viewer' THEN 1 END),
                                  COUNT(CASE WHEN must_change_password = TRUE THEN 1 END)
                             FROM users
                            WHERE 1=1";
@@ -1503,7 +1503,7 @@ async fn update_account_inner(
             // stored role inside this transaction, not on a role the page
             // read earlier (Codex review of #1123: a concurrent promotion
             // could otherwise be overwritten without a revocation).
-            sqlx::query("UPDATE users SET auth_epoch = auth_epoch + 1 WHERE username = ? AND role <> ?")
+            sqlx::query("UPDATE users SET auth_epoch = auth_epoch + 1 WHERE username = ? AND lower(role) <> ?")
                 .bind(&username)
                 .bind(update.role.as_str())
                 .execute(&mut *tx)
@@ -1581,7 +1581,7 @@ async fn update_account_inner(
                 .await
                 .context("acquire admin-mutation lock")?;
             claim_pg(&mut tx, &username, snapshot).await?;
-            sqlx::query("UPDATE users SET auth_epoch = auth_epoch + 1 WHERE username = $1 AND role <> $2")
+            sqlx::query("UPDATE users SET auth_epoch = auth_epoch + 1 WHERE username = $1 AND lower(role) <> $2")
                 .bind(&username)
                 .bind(update.role.as_str())
                 .execute(&mut *tx)

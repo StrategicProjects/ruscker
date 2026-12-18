@@ -2676,3 +2676,59 @@ async fn an_editor_is_never_shown_the_owner_of_a_conflicting_email() {
         "/admin/users/other.user/edit?flash=email-exists&conflict=visible.owner"
     );
 }
+
+/// Under the duplicates filter the page groups accounts by e-mail, but only
+/// while no order was chosen: an explicit "created, newest first" is honoured.
+#[tokio::test]
+async fn the_duplicates_filter_keeps_an_explicitly_chosen_order() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool);
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    // Created in this order: a1, b1, a2, b2 — two pairs, interleaved.
+    for (who, mail) in [
+        ("a1", "a@example.org"),
+        ("b1", "b@example.org"),
+        ("a2", "a@example.org"),
+        ("b2", "b@example.org"),
+    ] {
+        ruscker_admin::db::users::create(&db, who, "ValidPass9!", Role::Viewer, false, &[], None)
+            .await
+            .unwrap();
+        ruscker_admin::db::users::update_profile(&db, who, None, Some(mail), None, None)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let app = router(state.clone());
+
+    // Order in which the four edit links appear in the page.
+    let order_of = |body: &str| -> Vec<&'static str> {
+        let mut found: Vec<(usize, &'static str)> = ["a1", "a2", "b1", "b2"]
+            .into_iter()
+            .map(|who| {
+                let at = body
+                    .find(&format!("/admin/users/{who}/edit"))
+                    .unwrap_or_else(|| panic!("{who} missing"));
+                (at, who)
+            })
+            .collect();
+        found.sort();
+        found.into_iter().map(|(_, who)| who).collect()
+    };
+
+    let grouped = get_body(&app, &sid, "/admin/users?duplicates=1").await;
+    assert_eq!(order_of(&grouped), vec!["a1", "a2", "b1", "b2"]);
+    // The filter form treats the grouped order as this page's default, so a
+    // chosen "created/desc" is written to the URL instead of being dropped.
+    assert!(grouped.contains(r#"name="sort" value="email" data-default="email""#), "{grouped}");
+
+    let newest = get_body(&app, &sid, "/admin/users?duplicates=1&sort=created&dir=desc").await;
+    assert_eq!(order_of(&newest), vec!["b2", "a2", "b1", "a1"]);
+    assert!(newest.contains(r#"name="sort" value="created" data-default="email""#));
+}

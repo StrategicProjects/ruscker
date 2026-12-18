@@ -72,6 +72,13 @@ struct UsersPage<'a> {
     /// the hidden form inputs and the pager links.
     sort: &'static str,
     dir: &'static str,
+    /// The order the page has when the URL names none: newest first, or
+    /// grouped by e-mail under the duplicates filter. The filter form leaves
+    /// `sort`/`dir` out of the URL only when they equal this pair, so an
+    /// order the person CHOSE (also "newest first" under the filter) is
+    /// always written out and honoured.
+    default_sort: &'static str,
+    default_dir: &'static str,
     /// Username of the logged-in admin — flags the "you" row.
     me: String,
     /// Admin/break-glass sessions may use the deliberately global controls
@@ -109,7 +116,7 @@ impl UsersPage<'_> {
         if self.duplicates_only {
             out.push_str("&duplicates=1");
         }
-        if (self.sort, self.dir) != ("created", "desc") {
+        if (self.sort, self.dir) != (self.default_sort, self.default_dir) {
             out.push_str("&sort=");
             out.push_str(self.sort);
             out.push_str("&dir=");
@@ -401,10 +408,17 @@ async fn index(
     // Ceiling division (i64::div_ceil is still unstable on our floor).
     let pages = ((total + USERS_PER_PAGE - 1) / USERS_PER_PAGE).max(1);
     let page = q.page.unwrap_or(1).clamp(1, pages);
-    let order = db::users::UserOrder::parse(
-        q.sort.as_deref().unwrap_or(""),
-        q.dir.as_deref().unwrap_or(""),
-    );
+    let default_order = if duplicates_only {
+        db::users::UserOrder::EmailAsc
+    } else {
+        db::users::UserOrder::CreatedDesc
+    };
+    let order = match q.sort.as_deref() {
+        Some(sort) if !sort.is_empty() => {
+            db::users::UserOrder::parse(sort, q.dir.as_deref().unwrap_or(""))
+        }
+        _ => default_order,
+    };
     let users = match db::users::list_page_ordered(
         pool,
         &filter,
@@ -483,6 +497,8 @@ async fn index(
         q: search,
         sort: order.as_query().0,
         dir: order.as_query().1,
+        default_sort: default_order.as_query().0,
+        default_dir: default_order.as_query().1,
         me: scope.actor().to_string(),
         unscoped: scope.unscoped,
         flash,

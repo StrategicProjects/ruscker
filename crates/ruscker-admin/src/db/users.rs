@@ -690,19 +690,9 @@ async fn list_with(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountSnapshot {
     id: String,
-    /// `(role, groups, email)` as stored; `None` checks the identity only.
-    state: Option<(String, String, Option<String>)>,
-}
-
-impl AccountSnapshot {
-    /// The same account by its permanent id, whatever else changed. For a
-    /// second write of one request, after the first already changed the row.
-    pub fn identity_only(&self) -> Self {
-        Self {
-            id: self.id.clone(),
-            state: None,
-        }
-    }
+    role: String,
+    groups: String,
+    email: Option<String>,
 }
 
 /// A checked write found the account different from the snapshot it was
@@ -720,34 +710,23 @@ pub fn is_account_changed(e: &anyhow::Error) -> bool {
 /// and matches only while the row equals the snapshot. Being a write, it
 /// takes the database's write lock at once, so the row cannot change between
 /// this check and the statements that follow in the transaction.
-async fn claim_sqlite(
+pub(crate) async fn claim_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     username: &str,
     snapshot: Option<&AccountSnapshot>,
 ) -> Result<()> {
     let Some(snap) = snapshot else { return Ok(()) };
-    let res = match &snap.state {
-        Some((role, groups, email)) => {
-            sqlx::query(
-                "UPDATE users SET updated_at = updated_at
-                  WHERE username = ? AND id = ? AND role = ? AND groups = ? AND email IS ?",
-            )
-            .bind(username)
-            .bind(&snap.id)
-            .bind(role)
-            .bind(groups)
-            .bind(email)
-            .execute(&mut **tx)
-            .await
-        }
-        None => {
-            sqlx::query("UPDATE users SET updated_at = updated_at WHERE username = ? AND id = ?")
-                .bind(username)
-                .bind(&snap.id)
-                .execute(&mut **tx)
-                .await
-        }
-    }
+    let res = sqlx::query(
+        "UPDATE users SET updated_at = updated_at
+          WHERE username = ? AND id = ? AND role = ? AND groups = ? AND email IS ?",
+    )
+    .bind(username)
+    .bind(&snap.id)
+    .bind(&snap.role)
+    .bind(&snap.groups)
+    .bind(&snap.email)
+    .execute(&mut **tx)
+    .await
     .context("claim account snapshot")?;
     if res.rows_affected() == 0 {
         return Err(AccountChanged.into());
@@ -757,35 +736,24 @@ async fn claim_sqlite(
 
 /// Postgres twin of [`claim_sqlite`]: the no-op update takes the row lock,
 /// held until the transaction ends.
-async fn claim_pg(
+pub(crate) async fn claim_pg(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     username: &str,
     snapshot: Option<&AccountSnapshot>,
 ) -> Result<()> {
     let Some(snap) = snapshot else { return Ok(()) };
-    let res = match &snap.state {
-        Some((role, groups, email)) => {
-            sqlx::query(
-                "UPDATE users SET updated_at = updated_at
-                  WHERE username = $1 AND id = $2 AND role = $3 AND groups = $4
-                    AND email IS NOT DISTINCT FROM $5",
-            )
-            .bind(username)
-            .bind(&snap.id)
-            .bind(role)
-            .bind(groups)
-            .bind(email)
-            .execute(&mut **tx)
-            .await
-        }
-        None => {
-            sqlx::query("UPDATE users SET updated_at = updated_at WHERE username = $1 AND id = $2")
-                .bind(username)
-                .bind(&snap.id)
-                .execute(&mut **tx)
-                .await
-        }
-    }
+    let res = sqlx::query(
+        "UPDATE users SET updated_at = updated_at
+          WHERE username = $1 AND id = $2 AND role = $3 AND groups = $4
+            AND email IS NOT DISTINCT FROM $5",
+    )
+    .bind(username)
+    .bind(&snap.id)
+    .bind(&snap.role)
+    .bind(&snap.groups)
+    .bind(&snap.email)
+    .execute(&mut **tx)
+    .await
     .context("claim account snapshot")?;
     if res.rows_affected() == 0 {
         return Err(AccountChanged.into());
@@ -837,7 +805,9 @@ pub async fn fetch_with_snapshot(
     Ok(row.map(|(id, u, r, m, g, c, by, se, em, ce)| {
         let snapshot = AccountSnapshot {
             id: id.clone(),
-            state: Some((r.clone(), g.clone(), em.clone())),
+            role: r.clone(),
+            groups: g.clone(),
+            email: em.clone(),
         };
         (row_from(id, u, r, m, g, c, by, se, em, ce), snapshot)
     }))
@@ -1467,28 +1437,38 @@ pub async fn update_account(
     update: AccountUpdate<'_>,
     actor: Option<&str>,
 ) -> Result<()> {
-    update_account_inner(db, username, update, actor, None).await
+    update_account_inner(db, username, update, None, actor, None).await
 }
 
 /// [`update_account`], applied only while the account still equals
 /// `snapshot` ([`AccountChanged`] otherwise).
+///
+/// `full_name` rides in the same transaction: `None` leaves the name alone
+/// (a form that did not send the field), `Some("")` clears it. A name that
+/// really changes gets its own `user.full-name` audit row, as
+/// [`set_full_name`] writes. One transaction, so a refusal saves nothing and
+/// there is no second write for the account to change under.
 pub async fn update_account_checked(
     db: &ConfigDb,
     username: &str,
     update: AccountUpdate<'_>,
+    full_name: Option<&str>,
     actor: Option<&str>,
     snapshot: &AccountSnapshot,
 ) -> Result<()> {
-    update_account_inner(db, username, update, actor, Some(snapshot)).await
+    update_account_inner(db, username, update, full_name, actor, Some(snapshot)).await
 }
 
 async fn update_account_inner(
     db: &ConfigDb,
     username: &str,
     update: AccountUpdate<'_>,
+    full_name: Option<&str>,
     actor: Option<&str>,
     snapshot: Option<&AccountSnapshot>,
 ) -> Result<()> {
+    // `Some(None)` = clear the name; `None` = leave it alone.
+    let new_name: Option<Option<String>> = full_name.map(clean_full_name);
     fn norm(s: Option<&str>) -> Option<&str> {
         s.map(str::trim).filter(|v| !v.is_empty())
     }
@@ -1560,6 +1540,31 @@ async fn update_account_inner(
             .execute(&mut *tx)
             .await
             .context("audit account update")?;
+            if let Some(name) = &new_name {
+                let changed = sqlx::query(
+                    "UPDATE users SET full_name = ? WHERE username = ? AND full_name IS NOT ?",
+                )
+                .bind(name)
+                .bind(&username)
+                .bind(name)
+                .execute(&mut *tx)
+                .await
+                .context("update full name")?
+                .rows_affected();
+                if changed == 1 {
+                    sqlx::query(
+                        "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+                         VALUES (?, 'user.full-name', ?, ?, ?)",
+                    )
+                    .bind(actor)
+                    .bind(&target)
+                    .bind(serde_json::json!({ "full_name": name }).to_string())
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await
+                    .context("audit full name update")?;
+                }
+            }
             tx.commit().await.context("commit account update")?;
         }
         ConfigDb::Postgres(pool) => {
@@ -1611,6 +1616,31 @@ async fn update_account_inner(
             .execute(&mut *tx)
             .await
             .context("audit account update")?;
+            if let Some(name) = &new_name {
+                let changed = sqlx::query(
+                    "UPDATE users SET full_name = $1
+                      WHERE username = $2 AND full_name IS DISTINCT FROM $1",
+                )
+                .bind(name)
+                .bind(&username)
+                .execute(&mut *tx)
+                .await
+                .context("update full name")?
+                .rows_affected();
+                if changed == 1 {
+                    sqlx::query(
+                        "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+                         VALUES ($1, 'user.full-name', $2, $3, $4)",
+                    )
+                    .bind(actor)
+                    .bind(&target)
+                    .bind(serde_json::json!({ "full_name": name }).to_string())
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await
+                    .context("audit full name update")?;
+                }
+            }
             tx.commit().await.context("commit account update")?;
         }
     }
@@ -1868,28 +1898,6 @@ pub async fn set_full_name(
     full_name: Option<&str>,
     actor: Option<&str>,
 ) -> Result<bool> {
-    set_full_name_inner(db, username, full_name, actor, None).await
-}
-
-/// [`set_full_name`], applied only while the account still equals `snapshot`
-/// ([`AccountChanged`] otherwise).
-pub async fn set_full_name_checked(
-    db: &ConfigDb,
-    username: &str,
-    full_name: Option<&str>,
-    actor: Option<&str>,
-    snapshot: &AccountSnapshot,
-) -> Result<bool> {
-    set_full_name_inner(db, username, full_name, actor, Some(snapshot)).await
-}
-
-async fn set_full_name_inner(
-    db: &ConfigDb,
-    username: &str,
-    full_name: Option<&str>,
-    actor: Option<&str>,
-    snapshot: Option<&AccountSnapshot>,
-) -> Result<bool> {
     let username = normalize_username(username);
     let clean: Option<String> = full_name.and_then(clean_full_name);
     if fetch(db, &username).await?.is_none() {
@@ -1904,7 +1912,6 @@ async fn set_full_name_inner(
     let affected = match db {
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin full name update")?;
-            claim_sqlite(&mut tx, &username, snapshot).await?;
             let n = sqlx::query("UPDATE users SET full_name = ?, updated_at = ? WHERE username = ?")
                 .bind(&clean)
                 .bind(now)
@@ -1931,7 +1938,6 @@ async fn set_full_name_inner(
         }
         ConfigDb::Postgres(pool) => {
             let mut tx = pool.begin().await.context("begin full name update")?;
-            claim_pg(&mut tx, &username, snapshot).await?;
             let n = sqlx::query("UPDATE users SET full_name = $1, updated_at = $2 WHERE username = $3")
                 .bind(&clean)
                 .bind(now)
@@ -2961,12 +2967,14 @@ mod tests {
                 email: Some("taken@example.org"),
                 celular: None,
             },
+            Some("Taken Name"),
             None,
             &snap,
         )
         .await
         .unwrap_err();
         assert!(is_account_changed(&err), "{err:?}");
+        assert_eq!(full_name(db, "snap.user").await.unwrap(), None);
         let now = fetch(db, "snap.user").await.unwrap().unwrap();
         assert_eq!(now.role, Role::Viewer);
         assert_eq!(now.groups, team_b);
@@ -2981,11 +2989,6 @@ mod tests {
         ));
         assert!(is_account_changed(
             &update_profile_checked(db, "snap.user", None, Some("x@example.org"), None, None, &snap)
-                .await
-                .unwrap_err()
-        ));
-        assert!(is_account_changed(
-            &set_full_name_checked(db, "snap.user", Some("Someone Else"), None, &snap)
                 .await
                 .unwrap_err()
         ));
@@ -3014,18 +3017,73 @@ mod tests {
             .await
             .unwrap_err();
         assert!(is_account_changed(&err), "{err:?}");
-        assert!(is_account_changed(
-            &set_full_name_checked(db, "snap.user", Some("Old Person"), None, &snap.identity_only())
-                .await
-                .unwrap_err()
-        ));
         assert_eq!(fetch(db, "snap.user").await.unwrap().unwrap().email, None);
 
-        // 4. `identity_only` survives a change of the row itself: the second
-        //    write of one request, after the first.
+        // 4. The full name rides in the account update: set with the other
+        //    fields, audited once, left alone when the form does not send
+        //    it, cleared by a blank.
+        async fn audits(db: &ConfigDb) -> i64 {
+            const SQL: &str = "SELECT COUNT(*) FROM audit_log
+                                WHERE action = 'user.full-name' AND target = 'user:snap.user'";
+            let (n,): (i64,) = match db {
+                ConfigDb::Sqlite(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
+                ConfigDb::Postgres(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
+            }
+            .unwrap();
+            n
+        }
+        let update = || AccountUpdate {
+            role: Role::Viewer,
+            groups: &team_a,
+            setor: None,
+            email: None,
+            celular: None,
+        };
+        let before = audits(db).await;
         let (_, snap) = fetch_with_snapshot(db, "snap.user").await.unwrap().unwrap();
-        set_groups_checked(db, "snap.user", &team_b, None, &snap).await.unwrap();
-        assert!(set_full_name_checked(db, "snap.user", Some("New Person"), None, &snap.identity_only())
+        update_account_checked(db, "snap.user", update(), Some("New Person"), None, &snap)
+            .await
+            .unwrap();
+        assert_eq!(full_name(db, "snap.user").await.unwrap().as_deref(), Some("New Person"));
+        assert_eq!(audits(db).await, before + 1);
+        // Same name again, then no field at all: nothing more is audited.
+        let (_, snap) = fetch_with_snapshot(db, "snap.user").await.unwrap().unwrap();
+        update_account_checked(db, "snap.user", update(), Some("New Person"), None, &snap)
+            .await
+            .unwrap();
+        let (_, snap) = fetch_with_snapshot(db, "snap.user").await.unwrap().unwrap();
+        update_account_checked(db, "snap.user", update(), None, None, &snap)
+            .await
+            .unwrap();
+        assert_eq!(full_name(db, "snap.user").await.unwrap().as_deref(), Some("New Person"));
+        assert_eq!(audits(db).await, before + 1);
+        let (_, snap) = fetch_with_snapshot(db, "snap.user").await.unwrap().unwrap();
+        update_account_checked(db, "snap.user", update(), Some("  "), None, &snap)
+            .await
+            .unwrap();
+        assert_eq!(full_name(db, "snap.user").await.unwrap(), None);
+        assert_eq!(audits(db).await, before + 2);
+
+        // 5. Group roles: a member promoted to Admin after the read keeps the
+        //    membership, so only the snapshot stops the assignment.
+        use crate::db::group_roles;
+        group_roles::define(db, "team-a", "analyst", None).await.unwrap();
+        let (_, snap) = fetch_with_snapshot(db, "snap.user").await.unwrap().unwrap();
+        set_role(db, "snap.user", Role::Admin, None).await.unwrap();
+        let err = group_roles::assign_checked(db, "snap.user", "team-a", "analyst", None, &snap)
+            .await
+            .unwrap_err();
+        assert!(is_account_changed(&err), "{err:?}");
+        // Assigned with a fresh snapshot, then a stale one cannot remove it.
+        let (_, fresh) = fetch_with_snapshot(db, "snap.user").await.unwrap().unwrap();
+        group_roles::assign_checked(db, "snap.user", "team-a", "analyst", None, &fresh)
+            .await
+            .unwrap();
+        let err = group_roles::unassign_checked(db, "snap.user", "team-a", "analyst", None, &snap)
+            .await
+            .unwrap_err();
+        assert!(is_account_changed(&err), "{err:?}");
+        assert!(group_roles::unassign_checked(db, "snap.user", "team-a", "analyst", None, &fresh)
             .await
             .unwrap());
     }

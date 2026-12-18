@@ -325,9 +325,15 @@ fn not_found() -> Response {
 
 /// Persist one membership list and invalidate the proxy identity cache only
 /// after the authoritative write succeeds.
+///
+/// The write is checked against `snapshot`, the account as the handler read
+/// and authorized it: the list written here was computed from that row, so
+/// an account that changed meanwhile (another team, promoted, replaced) is
+/// refused instead of overwritten.
 async fn save_memberships(
     state: &AppState,
     user: &UserRow,
+    snapshot: &crate::db::users::AccountSnapshot,
     groups: &[String],
     actor: &str,
     success: &str,
@@ -335,11 +341,14 @@ async fn save_memberships(
     let Some(db) = state.db.as_ref() else {
         return redirect_flash("bad-input");
     };
-    match crate::db::users::set_groups(db, &user.username, groups, Some(actor)).await {
+    match crate::db::users::set_groups_checked(db, &user.username, groups, Some(actor), snapshot)
+        .await
+    {
         Ok(()) => {
             state.invalidate_identity_cache();
             redirect_flash(success)
         }
+        Err(error) if crate::db::users::is_account_changed(&error) => redirect_flash("stale"),
         Err(error) => {
             tracing::warn!(
                 user = %user.username,
@@ -371,13 +380,13 @@ async fn create(
     let Some(db) = state.db.as_ref() else {
         return redirect_flash("bad-input");
     };
-    match crate::db::users::fetch(db, &form.username).await {
-        Ok(Some(user)) => {
+    match crate::db::users::fetch_with_snapshot(db, &form.username).await {
+        Ok(Some((user, snapshot))) => {
             let mut groups = user.groups.clone();
             if !groups.iter().any(|existing| existing == &group) {
                 groups.push(group);
             }
-            save_memberships(&state, &user, &groups, admin.actor(), "created").await
+            save_memberships(&state, &user, &snapshot, &groups, admin.actor(), "created").await
         }
         _ => redirect_flash("bad-input"),
     }
@@ -515,8 +524,8 @@ async fn add_member(
     let Some(db) = state.db.as_ref() else {
         return redirect_flash("bad-input");
     };
-    match crate::db::users::fetch(db, &form.username).await {
-        Ok(Some(user)) => {
+    match crate::db::users::fetch_with_snapshot(db, &form.username).await {
+        Ok(Some((user, snapshot))) => {
             let mut requested: Vec<String> = user
                 .groups
                 .iter()
@@ -537,7 +546,8 @@ async fn add_member(
             if !scope.may_touch_user(&proposed) {
                 return not_found();
             }
-            save_memberships(&state, &user, &groups, scope.actor(), "member-added").await
+            save_memberships(&state, &user, &snapshot, &groups, scope.actor(), "member-added")
+                .await
         }
         _ => not_found(),
     }
@@ -557,8 +567,8 @@ async fn remove_member(
     let Some(db) = state.db.as_ref() else {
         return redirect_flash("bad-input");
     };
-    match crate::db::users::fetch(db, &form.username).await {
-        Ok(Some(user)) if scope.may_touch_user(&user) => {
+    match crate::db::users::fetch_with_snapshot(db, &form.username).await {
+        Ok(Some((user, snapshot))) if scope.may_touch_user(&user) => {
             // `set_groups` replaces the entire CSV. Feed only the remaining
             // in-scope memberships through the shared merge primitive so an
             // Editor removes this group surgically and preserves every
@@ -575,6 +585,7 @@ async fn remove_member(
             save_memberships(
                 &state,
                 &user,
+                &snapshot,
                 &groups,
                 scope.actor(),
                 "member-removed",
@@ -715,16 +726,17 @@ async fn authorize_role_target(
     state: &AppState,
     group: &str,
     username: &str,
-) -> Option<UserRow> {
+) -> Option<(UserRow, crate::db::users::AccountSnapshot)> {
     if !scope.may_touch_group(group) {
         return None;
     }
     let db = state.db.as_ref()?;
-    let user = crate::db::users::fetch(db, username).await.ok()??;
+    let (user, snapshot) = crate::db::users::fetch_with_snapshot(db, username).await.ok()??;
     if is_scoped_self_target(scope, &user.username) {
         return None;
     }
-    (scope.may_touch_user(&user) && user.groups.iter().any(|g| g == group)).then_some(user)
+    (scope.may_touch_user(&user) && user.groups.iter().any(|g| g == group))
+        .then_some((user, snapshot))
 }
 
 async fn assign_role(
@@ -738,15 +750,24 @@ async fn assign_role(
     ) else {
         return redirect_flash("bad-input");
     };
-    let Some(user) = authorize_role_target(&scope, &state, &group, &form.username).await else {
+    let Some((user, snapshot)) =
+        authorize_role_target(&scope, &state, &group, &form.username).await
+    else {
         return not_found();
     };
     let Some(db) = state.db.as_ref() else {
         return redirect_flash("bad-input");
     };
     use crate::db::group_roles::AssignOutcome;
-    match crate::db::group_roles::assign(db, &user.username, &group, &role, Some(scope.actor()))
-        .await
+    match crate::db::group_roles::assign_checked(
+        db,
+        &user.username,
+        &group,
+        &role,
+        Some(scope.actor()),
+        &snapshot,
+    )
+    .await
     {
         Ok(AssignOutcome::Assigned) => {
             state.invalidate_identity_cache();
@@ -756,6 +777,7 @@ async fn assign_role(
         // The role is not defined in this group (or membership changed in
         // between): nothing to point at.
         Ok(AssignOutcome::UnknownRole | AssignOutcome::NotMember) => not_found(),
+        Err(error) if crate::db::users::is_account_changed(&error) => redirect_flash("stale"),
         Err(error) => {
             tracing::warn!(user = %user.username, error = ?error, "group role assign failed");
             redirect_flash("bad-input")
@@ -774,20 +796,30 @@ async fn unassign_role(
     ) else {
         return redirect_flash("bad-input");
     };
-    let Some(user) = authorize_role_target(&scope, &state, &group, &form.username).await else {
+    let Some((user, snapshot)) =
+        authorize_role_target(&scope, &state, &group, &form.username).await
+    else {
         return not_found();
     };
     let Some(db) = state.db.as_ref() else {
         return redirect_flash("bad-input");
     };
-    match crate::db::group_roles::unassign(db, &user.username, &group, &role, Some(scope.actor()))
-        .await
+    match crate::db::group_roles::unassign_checked(
+        db,
+        &user.username,
+        &group,
+        &role,
+        Some(scope.actor()),
+        &snapshot,
+    )
+    .await
     {
         Ok(true) => {
             state.invalidate_identity_cache();
             redirect_flash("role-unassigned")
         }
         Ok(false) => not_found(),
+        Err(error) if crate::db::users::is_account_changed(&error) => redirect_flash("stale"),
         Err(error) => {
             tracing::warn!(user = %user.username, error = ?error, "group role unassign failed");
             redirect_flash("bad-input")

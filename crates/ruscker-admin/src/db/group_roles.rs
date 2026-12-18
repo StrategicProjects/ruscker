@@ -334,6 +334,32 @@ pub async fn assign(
     role: &str,
     actor: Option<&str>,
 ) -> Result<AssignOutcome> {
+    assign_inner(db, username, group, role, actor, None).await
+}
+
+/// [`assign`], applied only while the account still equals `snapshot` — the
+/// row the handler authorized (`users::AccountChanged` otherwise). The
+/// membership re-check inside does not notice a promotion to Admin or a new
+/// account under the same name.
+pub async fn assign_checked(
+    db: &ConfigDb,
+    username: &str,
+    group: &str,
+    role: &str,
+    actor: Option<&str>,
+    snapshot: &super::users::AccountSnapshot,
+) -> Result<AssignOutcome> {
+    assign_inner(db, username, group, role, actor, Some(snapshot)).await
+}
+
+async fn assign_inner(
+    db: &ConfigDb,
+    username: &str,
+    group: &str,
+    role: &str,
+    actor: Option<&str>,
+    snapshot: Option<&super::users::AccountSnapshot>,
+) -> Result<AssignOutcome> {
     let username = normalize_username(username);
     let now = Utc::now();
     let target = format!("user:{username}");
@@ -341,6 +367,7 @@ pub async fn assign(
     match db {
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin group role assign")?;
+            super::users::claim_sqlite(&mut tx, &username, snapshot).await?;
             let groups: Option<String> =
                 sqlx::query_scalar("SELECT groups FROM users WHERE username = ?")
                     .bind(&username)
@@ -382,6 +409,7 @@ pub async fn assign(
         }
         ConfigDb::Postgres(pool) => {
             let mut tx = pool.begin().await.context("begin group role assign")?;
+            super::users::claim_pg(&mut tx, &username, snapshot).await?;
             let groups: Option<String> =
                 sqlx::query_scalar("SELECT groups FROM users WHERE username = $1 FOR SHARE")
                     .bind(&username)
@@ -433,6 +461,30 @@ pub async fn unassign(
     role: &str,
     actor: Option<&str>,
 ) -> Result<bool> {
+    unassign_inner(db, username, group, role, actor, None).await
+}
+
+/// [`unassign`], applied only while the account still equals `snapshot`
+/// (`users::AccountChanged` otherwise).
+pub async fn unassign_checked(
+    db: &ConfigDb,
+    username: &str,
+    group: &str,
+    role: &str,
+    actor: Option<&str>,
+    snapshot: &super::users::AccountSnapshot,
+) -> Result<bool> {
+    unassign_inner(db, username, group, role, actor, Some(snapshot)).await
+}
+
+async fn unassign_inner(
+    db: &ConfigDb,
+    username: &str,
+    group: &str,
+    role: &str,
+    actor: Option<&str>,
+    snapshot: Option<&super::users::AccountSnapshot>,
+) -> Result<bool> {
     let username = normalize_username(username);
     let now = Utc::now();
     let target = format!("user:{username}");
@@ -440,6 +492,7 @@ pub async fn unassign(
     let removed = match db {
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin group role unassign")?;
+            super::users::claim_sqlite(&mut tx, &username, snapshot).await?;
             let n = sqlx::query(
                 "DELETE FROM user_group_roles
                   WHERE username = ? AND group_name = ? AND role = ?",
@@ -459,6 +512,7 @@ pub async fn unassign(
         }
         ConfigDb::Postgres(pool) => {
             let mut tx = pool.begin().await.context("begin group role unassign")?;
+            super::users::claim_pg(&mut tx, &username, snapshot).await?;
             let n = sqlx::query(
                 "DELETE FROM user_group_roles
                   WHERE username = $1 AND group_name = $2 AND role = $3",

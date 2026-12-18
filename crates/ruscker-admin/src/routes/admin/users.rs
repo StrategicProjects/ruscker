@@ -916,8 +916,19 @@ async fn save_edit(
         email: email.as_deref(),
         celular: Some(&form.celular),
     };
-    match db::users::update_account_checked(pool, &username, update, Some(scope.actor()), &snapshot)
-        .await
+    // The full name (#1081) goes in the same transaction: a refused update
+    // (last admin, a changed account) never changes it. A form that does not
+    // send the field (a script, a page loaded before the upgrade) leaves the
+    // name alone.
+    match db::users::update_account_checked(
+        pool,
+        &username,
+        update,
+        form.full_name.as_deref(),
+        Some(scope.actor()),
+        &snapshot,
+    )
+    .await
     {
         Ok(()) => {
             if current.role != role {
@@ -927,32 +938,6 @@ async fn save_edit(
             // Group edits must reach the proxy's access checks and
             // identity headers now, not at cache expiry (#1001).
             state.invalidate_identity_cache();
-            // The full name is its own column and its own audited write
-            // (#1081). It comes AFTER the account update — a refused update
-            // (last admin, scope) never changes it — and after the session
-            // revocation above, so a failure here cannot leave a demoted
-            // account with its old session. A form that does not send the
-            // field (a script, a page loaded before the upgrade) leaves
-            // the name alone.
-            if let Some(full_name) = form.full_name.as_deref() {
-                // The row just changed under this request's own write, so
-                // only its identity is re-checked here.
-                if let Err(e) = db::users::set_full_name_checked(
-                    pool,
-                    &username,
-                    Some(full_name),
-                    Some(scope.actor()),
-                    &snapshot.identity_only(),
-                )
-                .await
-                {
-                    if db::users::is_account_changed(&e) {
-                        return redirect_flash("stale");
-                    }
-                    tracing::warn!(error = ?e, %username, "full name update failed");
-                    return redirect_edit_flash(&username, "bad-input");
-                }
-            }
             redirect_flash("saved")
         }
         Err(e) => {

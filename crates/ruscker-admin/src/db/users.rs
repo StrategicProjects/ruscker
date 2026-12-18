@@ -160,7 +160,9 @@ pub fn verify_password(plain: &str, phc: &str) -> bool {
 /// Number of users with the Admin role. Used to block removing or
 /// demoting the last admin (lockout protection).
 pub async fn count_admins(db: &ConfigDb) -> Result<i64> {
-    let sql = "SELECT COUNT(*) FROM users WHERE role = 'admin'";
+    // `role` is TEXT without a CHECK: compared case-insensitively, like the
+    // Rust parser reads it, so a hand-written `Admin` counts as an admin.
+    let sql = "SELECT COUNT(*) FROM users WHERE lower(role) = 'admin'";
     let (n,): (i64,) = match db {
         ConfigDb::Sqlite(pool) => sqlx::query_as(sql).fetch_one(pool).await,
         ConfigDb::Postgres(pool) => sqlx::query_as(sql).fetch_one(pool).await,
@@ -176,7 +178,7 @@ pub async fn count_admins(db: &ConfigDb) -> Result<i64> {
 /// must never reveal accounts outside their group boundary.
 pub async fn counts(db: &ConfigDb, visible_groups: Option<&[String]>) -> Result<UserCounts> {
     const SELECT: &str = "SELECT COUNT(*),
-                                 COUNT(CASE WHEN role = 'admin' THEN 1 END),
+                                 COUNT(CASE WHEN lower(role) = 'admin' THEN 1 END),
                                  COUNT(CASE WHEN role = 'editor' THEN 1 END),
                                  COUNT(CASE WHEN role = 'viewer' THEN 1 END),
                                  COUNT(CASE WHEN must_change_password = TRUE THEN 1 END)
@@ -1511,8 +1513,8 @@ async fn update_account_inner(
                 "UPDATE users
                     SET role = ?, groups = ?, setor = ?, email = ?, celular = ?, updated_at = ?
                   WHERE username = ?
-                    AND (role <> 'admin' OR ? = 'admin'
-                         OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)",
+                    AND (lower(role) <> 'admin' OR ? = 'admin'
+                         OR (SELECT count(*) FROM users WHERE lower(role) = 'admin') > 1)",
             )
             .bind(update.role.as_str())
             .bind(&groups)
@@ -1589,8 +1591,8 @@ async fn update_account_inner(
                 "UPDATE users
                     SET role = $1, groups = $2, setor = $3, email = $4, celular = $5, updated_at = $6
                   WHERE username = $7
-                    AND (role <> 'admin' OR $1 = 'admin'
-                         OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)",
+                    AND (lower(role) <> 'admin' OR $1 = 'admin'
+                         OR (SELECT count(*) FROM users WHERE lower(role) = 'admin') > 1)",
             )
             .bind(update.role.as_str())
             .bind(&groups)
@@ -1692,8 +1694,8 @@ async fn set_role_inner(
             claim_sqlite(&mut tx, &username, snapshot).await?;
             let res = sqlx::query(
                 "UPDATE users SET role = ?, updated_at = ?, auth_epoch = auth_epoch + 1 WHERE username = ?
-                   AND (role <> 'admin' OR ? = 'admin'
-                        OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)",
+                   AND (lower(role) <> 'admin' OR ? = 'admin'
+                        OR (SELECT count(*) FROM users WHERE lower(role) = 'admin') > 1)",
             )
             .bind(role.as_str())
             .bind(now)
@@ -1718,8 +1720,8 @@ async fn set_role_inner(
             claim_pg(&mut tx, &username, snapshot).await?;
             let res = sqlx::query(
                 "UPDATE users SET role = $1, updated_at = $2, auth_epoch = auth_epoch + 1 WHERE username = $3
-                   AND (role <> 'admin' OR $1 = 'admin'
-                        OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)",
+                   AND (lower(role) <> 'admin' OR $1 = 'admin'
+                        OR (SELECT count(*) FROM users WHERE lower(role) = 'admin') > 1)",
             )
             .bind(role.as_str())
             .bind(now)
@@ -2119,6 +2121,27 @@ pub async fn clear_must_change(db: &ConfigDb, username: &str) -> Result<()> {
 
 /// Delete a user.
 pub async fn delete(db: &ConfigDb, username: &str, actor: Option<&str>) -> Result<()> {
+    delete_inner(db, username, actor, None).await
+}
+
+/// [`delete`], applied only while the account still equals `snapshot`
+/// ([`AccountChanged`] otherwise): the confirmation the Admin clicked was
+/// for that account, not for another one created under its name meanwhile.
+pub async fn delete_checked(
+    db: &ConfigDb,
+    username: &str,
+    actor: Option<&str>,
+    snapshot: &AccountSnapshot,
+) -> Result<()> {
+    delete_inner(db, username, actor, Some(snapshot)).await
+}
+
+async fn delete_inner(
+    db: &ConfigDb,
+    username: &str,
+    actor: Option<&str>,
+    snapshot: Option<&AccountSnapshot>,
+) -> Result<()> {
     let username = normalize_username(username);
     let now = Utc::now();
     let target = format!("user:{username}");
@@ -2126,14 +2149,15 @@ pub async fn delete(db: &ConfigDb, username: &str, actor: Option<&str>) -> Resul
     match db {
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin user delete")?;
+            claim_sqlite(&mut tx, &username, snapshot).await?;
             // Conditional so it can never delete the last admin (#872).
             // `user_mfa_grants.username` has ON DELETE CASCADE, so this
             // already-audited user deletion revokes grants atomically without
             // a duplicate trusted-device audit row.
             let res = sqlx::query(
                 "DELETE FROM users WHERE username = ?
-                   AND (role <> 'admin'
-                        OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)",
+                   AND (lower(role) <> 'admin'
+                        OR (SELECT count(*) FROM users WHERE lower(role) = 'admin') > 1)",
             )
             .bind(&username)
             .execute(&mut *tx)
@@ -2169,10 +2193,11 @@ pub async fn delete(db: &ConfigDb, username: &str, actor: Option<&str>) -> Resul
                 .execute(&mut *tx)
                 .await
                 .context("acquire admin-mutation lock")?;
+            claim_pg(&mut tx, &username, snapshot).await?;
             let res = sqlx::query(
                 "DELETE FROM users WHERE username = $1
-                   AND (role <> 'admin'
-                        OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)",
+                   AND (lower(role) <> 'admin'
+                        OR (SELECT count(*) FROM users WHERE lower(role) = 'admin') > 1)",
             )
             .bind(&username)
             .execute(&mut *tx)
@@ -3185,6 +3210,106 @@ mod tests {
         assert!(group_roles::unassign_checked(db, "snap.user", "team-a", "analyst", None, &fresh)
             .await
             .unwrap());
+    }
+
+    /// Admin-only writes that used to go by name alone: a delete or an MFA
+    /// reset confirmed for one account must not hit another account created
+    /// under the same name in the meantime.
+    async fn name_reuse_scenarios(db: &ConfigDb) {
+        create(db, "reuse.root", "Correct#Pass9", Role::Admin, false, &[], None)
+            .await
+            .unwrap();
+        create(db, "reuse.user", "Correct#Pass9", Role::Viewer, false, &[], None)
+            .await
+            .unwrap();
+        let (old, snap) = fetch_with_snapshot(db, "reuse.user").await.unwrap().unwrap();
+        delete(db, "reuse.user", None).await.unwrap();
+        create(db, "reuse.user", "Correct#Pass9", Role::Viewer, false, &[], None)
+            .await
+            .unwrap();
+        let new = fetch(db, "reuse.user").await.unwrap().unwrap();
+        assert_ne!(old.id, new.id);
+
+        let err = delete_checked(db, "reuse.user", None, &snap).await.unwrap_err();
+        assert!(is_account_changed(&err), "{err:?}");
+        let err = crate::db::mfa::reset_checked(db, "reuse.user", "root", &snap)
+            .await
+            .unwrap_err();
+        assert!(is_account_changed(&err), "{err:?}");
+        assert_eq!(fetch(db, "reuse.user").await.unwrap().unwrap().id, new.id);
+
+        // With the snapshot of the account that is there, both go through.
+        let (_, fresh) = fetch_with_snapshot(db, "reuse.user").await.unwrap().unwrap();
+        crate::db::mfa::reset_checked(db, "reuse.user", "root", &fresh)
+            .await
+            .unwrap();
+        delete_checked(db, "reuse.user", None, &fresh).await.unwrap();
+        assert!(fetch(db, "reuse.user").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_and_mfa_reset_refuse_another_account_of_the_same_name() {
+        let db = pool().await;
+        name_reuse_scenarios(&db).await;
+    }
+
+    #[cfg(feature = "postgres-it")]
+    #[tokio::test]
+    async fn name_reuse_against_real_postgres() {
+        let _guard = crate::db::pg_test_lock().lock().await;
+        let url = std::env::var("RUSCKER_TEST_PG_URL")
+            .expect("set RUSCKER_TEST_PG_URL to a reachable postgres:// DSN");
+        let pg = crate::db::open_pg(&url).await.unwrap();
+        sqlx::query("DELETE FROM users").execute(&pg).await.unwrap();
+        let db = ConfigDb::Postgres(pg.clone());
+        name_reuse_scenarios(&db).await;
+        last_admin_casing_scenarios(&db, "UPDATE users SET role = 'Admin' WHERE username = $1").await;
+        sqlx::query("DELETE FROM users").execute(&pg).await.unwrap();
+    }
+
+    /// `role` is TEXT without a CHECK and the Rust side reads it
+    /// case-insensitively; the last-admin guards must count the same way.
+    /// `recase` is the dialect's statement that stores `Admin` for one user.
+    async fn last_admin_casing_scenarios(db: &ConfigDb, recase: &'static str) {
+        async fn run(db: &ConfigDb, sql: &'static str, who: &str) {
+            match db {
+                ConfigDb::Sqlite(p) => sqlx::query(sql).bind(who).execute(p).await.map(|_| ()),
+                ConfigDb::Postgres(p) => sqlx::query(sql).bind(who).execute(p).await.map(|_| ()),
+            }
+            .unwrap();
+        }
+        sqlx_delete_all(db).await;
+        create(db, "case.one", "Correct#Pass9", Role::Admin, false, &[], None)
+            .await
+            .unwrap();
+        create(db, "case.two", "Correct#Pass9", Role::Admin, false, &[], None)
+            .await
+            .unwrap();
+        run(db, recase, "case.two").await;
+        assert_eq!(count_admins(db).await.unwrap(), 2);
+
+        // Two admins (one spelled `Admin`): demoting the other is allowed —
+        // it used to be refused, the count seeing only one.
+        set_role(db, "case.one", Role::Viewer, None).await.unwrap();
+        // Now `Admin` is the only one: it must be protected, by demotion and
+        // by delete — it used to pass, the guard not seeing it as an admin.
+        assert!(set_role(db, "case.two", Role::Viewer, None).await.is_err());
+        assert!(delete(db, "case.two", None).await.is_err());
+        assert_eq!(count_admins(db).await.unwrap(), 1);
+    }
+
+    async fn sqlx_delete_all(db: &ConfigDb) {
+        match db {
+            ConfigDb::Sqlite(p) => sqlx::query("DELETE FROM users").execute(p).await.map(|_| ()),
+            ConfigDb::Postgres(p) => sqlx::query("DELETE FROM users").execute(p).await.map(|_| ()),
+        }
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn last_admin_guards_read_the_role_case_insensitively() {
+        let db = pool().await;
+        last_admin_casing_scenarios(&db, "UPDATE users SET role = 'Admin' WHERE username = ?").await;
     }
 
     #[tokio::test]

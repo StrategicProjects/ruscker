@@ -546,6 +546,44 @@ impl AdminSessionStore for PostgresAdminSessionStore {
             None => true,
         });
     }
+
+    async fn revoke_account(&self, actor: &str, account_id: &str) {
+        // Cleanup only (see `revoke_by_actor`): the deleted account's rows,
+        // sparing a new account of the same name.
+        let mut done = false;
+        for attempt in 1..=REVOKE_ATTEMPTS {
+            match sqlx::query(
+                "DELETE FROM admin_sessions
+                  WHERE actor = $1 AND (account_id IS NULL OR account_id = $2)",
+            )
+            .bind(actor)
+            .bind(account_id)
+            .execute(&self.pool)
+            .await
+            {
+                Ok(_) => {
+                    done = true;
+                    break;
+                }
+                Err(e) => {
+                    warn!(error = ?e, attempt, "admin session cleanup DELETE failed");
+                    if attempt < REVOKE_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(100 * u64::from(attempt))).await;
+                    }
+                }
+            }
+        }
+        if !done {
+            warn!("admin sessions of a deleted account were not removed; they no longer confirm");
+        }
+        self.cache.retain(|_, e| match e.info.as_ref() {
+            Some(i) => {
+                i.actor.as_deref() != Some(actor)
+                    || i.account_id.as_deref().is_some_and(|id| id != account_id)
+            }
+            None => true,
+        });
+    }
 }
 
 /// The session lifetime as a chrono duration (for issued = expiry − ttl).
@@ -698,6 +736,31 @@ mod postgres_it {
             .await
             .unwrap();
         assert_eq!(rows, vec![(new.clone(),)], "only the new row is left");
+    }
+
+    #[tokio::test]
+    async fn cleanup_after_a_delete_spares_the_new_account_of_the_same_name() {
+        // Final security review (2026-11-20), finding 7: in the shared
+        // store too, the cleanup after a change to generation 3 keeps a
+        // session already issued at 3, also on a node that cached it.
+        let _guard = crate::db::pg_test_lock().lock().await;
+        let store = PostgresAdminSessionStore::connect_with(
+            &pg_url(),
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
+        reset_rows(&store.pool).await;
+        let old = store.create_at_epoch(Role::Editor, Some("alice".into()), 4, Some("a-old".into())).await;
+        let new = store.create_at_epoch(Role::Viewer, Some("alice".into()), 0, Some("a-new".into())).await;
+        let bob = store.create_at_epoch(Role::Editor, Some("bob".into()), 0, Some("a-old".into())).await;
+
+        store.revoke_account("alice", "a-old").await;
+
+        assert!(store.validate(&old).await.is_none(), "the deleted account's session");
+        assert!(store.validate(&new).await.is_some(), "the new account stays signed in");
+        assert!(store.validate(&bob).await.is_some(), "another name is untouched");
     }
 
     #[tokio::test]

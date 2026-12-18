@@ -949,7 +949,7 @@ async fn save_edit(
         Ok(()) => {
             if current.role != role {
                 // Role changes take effect immediately, including self-demotion.
-                crate::auth::end_obsolete_sessions(&state, &username).await;
+                crate::auth::end_obsolete_sessions(&state, &username, &current.id).await;
             }
             // Group edits must reach the proxy's access checks and
             // identity headers now, not at cache expiry (#1001).
@@ -1122,7 +1122,7 @@ async fn set_role(
             // Kick the user's live sessions so the new role takes effect
             // now, not after the cookie expires (#544) — a demotion must
             // drop elevated access immediately.
-            crate::auth::end_obsolete_sessions(&state, &target.username).await;
+            crate::auth::end_obsolete_sessions(&state, &target.username, &target.id).await;
             // The change moved the account's generation: drop this node's
             // cached copy so its sessions are refused now, not in 2 s.
             state.invalidate_identity_cache();
@@ -1180,7 +1180,7 @@ async fn reset_password(
             // known: a reset is often the answer to a stolen password.
             super::forget_known_sign_ins(&state, &target.username).await;
             // A password reset must invalidate existing sessions (#544).
-            crate::auth::end_obsolete_sessions(&state, &target.username).await;
+            crate::auth::end_obsolete_sessions(&state, &target.username, &target.id).await;
             // The change moved the account's generation: drop this node's
             // cached copy so its sessions are refused now, not in 2 s.
             state.invalidate_identity_cache();
@@ -1211,16 +1211,19 @@ async fn reset_mfa(
     if !db::users::is_valid_username(&username) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    match db::users::fetch(pool, &username).await {
-        Ok(Some(_)) => {}
+    // Admin-only, so there is no scope to decide; the snapshot is for the
+    // name being reused: the reset must hit the account that was read.
+    let snapshot = match db::users::fetch_with_snapshot(pool, &username).await {
+        Ok(Some((_, snapshot))) => snapshot,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
             tracing::error!(error = ?e, %username, "fetch user before MFA reset failed");
             return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
         }
-    }
-    match db::mfa::reset(pool, &username, admin.actor()).await {
+    };
+    match db::mfa::reset_checked(pool, &username, admin.actor(), &snapshot).await {
         Ok(()) => redirect_edit_flash(&username, "mfa-reset"),
+        Err(e) if db::users::is_account_changed(&e) => redirect_flash("stale"),
         Err(e) => {
             tracing::warn!(error = ?e, %username, "reset user MFA failed");
             redirect_edit_flash(&username, "bad-input")
@@ -1243,31 +1246,41 @@ async fn delete(
     if !db::users::is_valid_username(&username) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    match db::users::fetch(pool, &username).await {
-        Ok(Some(_)) => {}
+    // The snapshot ties the delete to the account that was read: a name
+    // deleted by someone else and created again must not lose the new
+    // account to this request.
+    let (target, snapshot) = match db::users::fetch_with_snapshot(pool, &username).await {
+        Ok(Some(found)) => found,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
             tracing::error!(error = ?e, %username, "fetch user before delete failed");
             return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
         }
-    }
+    };
     // Last-admin guard: deleting the only admin would lock everyone out.
     if would_strip_last_admin(pool, &username, None).await {
         return redirect_flash("last-admin");
     }
-    match db::users::delete(pool, &username, Some(admin.actor())).await {
+    match db::users::delete_checked(pool, &username, Some(admin.actor()), &snapshot).await {
         Ok(()) => {
-            // A deleted user must lose access now, not at session expiry (#544).
-            crate::auth::end_obsolete_sessions(&state, &username).await;
+            // A deleted user must lose access now, not at session expiry
+            // (#544) — the sessions of THAT account, by its id.
+            crate::auth::end_obsolete_sessions(&state, &username, &target.id).await;
             // The username can be reused: the next person must not
             // inherit where this one was known to the sign-in throttle.
+            // (If the name was already taken again, this only makes the
+            // throttle stricter for the new account for a while.)
             super::forget_known_sign_ins(&state, &username).await;
             state.invalidate_identity_cache();
             redirect_flash("deleted")
         }
         Err(e) => {
             tracing::warn!(error = ?e, %username, "delete user failed");
-            redirect_flash("bad-input")
+            if db::users::is_account_changed(&e) {
+                redirect_flash("stale")
+            } else {
+                redirect_flash("bad-input")
+            }
         }
     }
 }

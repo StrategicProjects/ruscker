@@ -15,11 +15,12 @@
 {# Flash split (#746): error vs success used to share one class + icon,
    distinguished only by an inline background colour — colour-only state,
    and errors never got role="alert". #}
-{% if flash == "last-admin" || flash == "bad-input" || flash == "exists" || flash == "bad-email" || flash == "email-exists" || flash == "weak-password" || flash == "scope-role" || flash == "scope-groups" || flash == "group-required" || flash == "self-edit" %}
+{% if flash == "last-admin" || flash == "bad-input" || flash == "exists" || flash == "bad-email" || flash == "email-exists" || flash == "weak-password" || flash == "scope-role" || flash == "scope-groups" || flash == "group-required" || flash == "self-edit" || flash == "stale" %}
   <div class="admin-login-error mb-3" role="alert">
     <i class="ti ti-alert-circle" aria-hidden="true"></i>
     {% if flash == "last-admin" %}{{ self.t("admin-users-flash-last-admin") }}
     {% else if flash == "exists" %}{{ self.t("admin-users-flash-exists") }}
+    {% else if flash == "stale" %}{{ self.t("admin-users-flash-stale") }}
     {% else if flash == "bad-email" %}{{ self.t("admin-users-flash-bad-email") }}
     {% else if flash == "email-exists" %}
       {{ self.t("admin-users-flash-email-exists") }}

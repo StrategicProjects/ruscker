@@ -344,17 +344,23 @@ async fn check_email_input(
 /// shared scope predicate. Every Editor-accessible username route calls this
 /// before validation or mutation, returning the same 404 for a missing and a
 /// foreign account so guessed usernames do not disclose membership.
+///
+/// The scope decision holds for the row as it was READ. The snapshot returned
+/// with it goes to the `*_checked` write that follows, which refuses when the
+/// account is no longer that row (moved to another team, promoted, or
+/// replaced by a new account of the same name) — see
+/// [`db::users::AccountSnapshot`].
 async fn scoped_target(
     pool: &crate::db::ConfigDb,
     scope: &EditorScope,
     raw_username: &str,
-) -> Result<db::users::UserRow, Response> {
+) -> Result<(db::users::UserRow, db::users::AccountSnapshot), Response> {
     let username = db::users::normalize_username(raw_username);
     if !db::users::is_valid_username(&username) {
         return Err(StatusCode::NOT_FOUND.into_response());
     }
-    match db::users::fetch(pool, &username).await {
-        Ok(Some(user)) if scope.may_touch_user(&user) => Ok(user),
+    match db::users::fetch_with_snapshot(pool, &username).await {
+        Ok(Some((user, snapshot))) if scope.may_touch_user(&user) => Ok((user, snapshot)),
         Ok(Some(_)) | Ok(None) => Err(StatusCode::NOT_FOUND.into_response()),
         Err(e) => {
             tracing::error!(error = ?e, %username, "fetch scoped user target failed");
@@ -456,6 +462,7 @@ async fn index(
         Some("scope-groups") => "scope-groups",
         Some("group-required") => "group-required",
         Some("self-edit") => "self-edit",
+        Some("stale") => "stale",
         _ => "",
     };
     let conflict_user = (flash == "email-exists")
@@ -788,7 +795,7 @@ async fn edit(
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
     let user = match scoped_target(pool, &scope, &username).await {
-        Ok(user) => user,
+        Ok((user, _)) => user,
         Err(response) => return response,
     };
     let username = user.username.clone();
@@ -884,8 +891,8 @@ async fn save_edit(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let current = match scoped_target(pool, &scope, &username).await {
-        Ok(user) => user,
+    let (current, snapshot) = match scoped_target(pool, &scope, &username).await {
+        Ok(found) => found,
         Err(response) => return response,
     };
     let username = current.username.clone();
@@ -925,7 +932,20 @@ async fn save_edit(
         email: email.as_deref(),
         celular: Some(&form.celular),
     };
-    match db::users::update_account(pool, &username, update, Some(scope.actor())).await {
+    // The full name (#1081) goes in the same transaction: a refused update
+    // (last admin, a changed account) never changes it. A form that does not
+    // send the field (a script, a page loaded before the upgrade) leaves the
+    // name alone.
+    match db::users::update_account_checked(
+        pool,
+        &username,
+        update,
+        form.full_name.as_deref(),
+        Some(scope.actor()),
+        &snapshot,
+    )
+    .await
+    {
         Ok(()) => {
             if current.role != role {
                 // Role changes take effect immediately, including self-demotion.
@@ -934,26 +954,13 @@ async fn save_edit(
             // Group edits must reach the proxy's access checks and
             // identity headers now, not at cache expiry (#1001).
             state.invalidate_identity_cache();
-            // The full name is its own column and its own audited write
-            // (#1081). It comes AFTER the account update — a refused update
-            // (last admin, scope) never changes it — and after the session
-            // revocation above, so a failure here cannot leave a demoted
-            // account with its old session. A form that does not send the
-            // field (a script, a page loaded before the upgrade) leaves
-            // the name alone.
-            if let Some(full_name) = form.full_name.as_deref() {
-                if let Err(e) =
-                    db::users::set_full_name(pool, &username, Some(full_name), Some(scope.actor())).await
-                {
-                    tracing::warn!(error = ?e, %username, "full name update failed");
-                    return redirect_edit_flash(&username, "bad-input");
-                }
-            }
             redirect_flash("saved")
         }
         Err(e) => {
             tracing::warn!(error = ?e, %username, "consolidated user update failed");
-            if would_strip_last_admin(pool, &username, Some(role)).await {
+            if db::users::is_account_changed(&e) {
+                redirect_flash("stale")
+            } else if would_strip_last_admin(pool, &username, Some(role)).await {
                 redirect_edit_flash(&username, "last-admin")
             } else {
                 redirect_edit_flash(&username, "bad-input")
@@ -981,8 +988,8 @@ async fn set_profile(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let target = match scoped_target(pool, &scope, &username).await {
-        Ok(user) => user,
+    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+        Ok(found) => found,
         Err(response) => return response,
     };
     let email = match check_email_input(pool, &scope, &form.email, Some(&target)).await {
@@ -991,13 +998,14 @@ async fn set_profile(
         Ok(EmailCheck::Conflict(owner)) => return redirect_email_conflict(owner.as_deref()),
         Err(response) => return response,
     };
-    match db::users::update_profile(
+    match db::users::update_profile_checked(
         pool,
         &target.username,
         Some(&form.setor),
         email.as_deref(),
         Some(&form.celular),
         Some(scope.actor()),
+        &snapshot,
     )
     .await
     {
@@ -1009,7 +1017,11 @@ async fn set_profile(
         }
         Err(e) => {
             tracing::warn!(error = ?e, %username, "set profile failed");
-            redirect_flash("bad-input")
+            if db::users::is_account_changed(&e) {
+                redirect_flash("stale")
+            } else {
+                redirect_flash("bad-input")
+            }
         }
     }
 }
@@ -1030,8 +1042,8 @@ async fn set_groups(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let target = match scoped_target(pool, &scope, &username).await {
-        Ok(user) => user,
+    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+        Ok(found) => found,
         Err(response) => return response,
     };
     if is_scoped_self_edit(&scope, &target.username) {
@@ -1042,14 +1054,26 @@ async fn set_groups(
         return redirect_edit_flash(&target.username, "scope-groups");
     }
     let groups = scope.merge_preserving_out_of_scope(&target.groups, &requested);
-    match db::users::set_groups(pool, &target.username, &groups, Some(scope.actor())).await {
+    match db::users::set_groups_checked(
+        pool,
+        &target.username,
+        &groups,
+        Some(scope.actor()),
+        &snapshot,
+    )
+    .await
+    {
         Ok(()) => {
             state.invalidate_identity_cache();
             redirect_flash("saved")
         }
         Err(e) => {
             tracing::warn!(error = ?e, %username, "set groups failed");
-            redirect_flash("bad-input")
+            if db::users::is_account_changed(&e) {
+                redirect_flash("stale")
+            } else {
+                redirect_flash("bad-input")
+            }
         }
     }
 }
@@ -1069,8 +1093,8 @@ async fn set_role(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let target = match scoped_target(pool, &scope, &username).await {
-        Ok(user) => user,
+    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+        Ok(found) => found,
         Err(response) => return response,
     };
     if is_scoped_self_edit(&scope, &target.username) {
@@ -1085,11 +1109,12 @@ async fn set_role(
     if would_strip_last_admin(pool, &target.username, Some(new_role)).await {
         return redirect_flash("last-admin");
     }
-    match db::users::set_role(
+    match db::users::set_role_checked(
         pool,
         &target.username,
         new_role,
         Some(scope.actor()),
+        &snapshot,
     )
     .await
     {
@@ -1105,7 +1130,11 @@ async fn set_role(
         }
         Err(e) => {
             tracing::warn!(error = ?e, %username, "set role failed");
-            redirect_flash("bad-input")
+            if db::users::is_account_changed(&e) {
+                redirect_flash("stale")
+            } else {
+                redirect_flash("bad-input")
+            }
         }
     }
 }
@@ -1125,8 +1154,8 @@ async fn reset_password(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let target = match scoped_target(pool, &scope, &username).await {
-        Ok(user) => user,
+    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+        Ok(found) => found,
         Err(response) => return response,
     };
     if is_scoped_self_edit(&scope, &target.username) {
@@ -1136,12 +1165,13 @@ async fn reset_password(
         return redirect_edit_flash(&target.username, "weak-password");
     }
     // Admin-assigned password ⇒ prompt the user to change it next login.
-    match db::users::set_password(
+    match db::users::set_password_checked(
         pool,
         &target.username,
         &form.password,
         true,
         Some(scope.actor()),
+        &snapshot,
     )
     .await
     {
@@ -1158,7 +1188,11 @@ async fn reset_password(
         }
         Err(e) => {
             tracing::warn!(error = ?e, %username, "reset password failed");
-            redirect_flash("bad-input")
+            if db::users::is_account_changed(&e) {
+                redirect_flash("stale")
+            } else {
+                redirect_flash("bad-input")
+            }
         }
     }
 }

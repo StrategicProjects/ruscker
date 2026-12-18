@@ -213,8 +213,8 @@
   {% if duplicates_only %}
     <input type="hidden" name="duplicates" value="1">
   {% endif %}
-  <input type="hidden" name="sort" value="{{ sort }}" data-default="created" data-default-group="order">
-  <input type="hidden" name="dir" value="{{ dir }}" data-default="desc" data-default-group="order">
+  <input type="hidden" name="sort" value="{{ sort }}" data-default="{{ default_sort }}" data-default-group="order">
+  <input type="hidden" name="dir" value="{{ dir }}" data-default="{{ default_dir }}" data-default-group="order">
   <button type="submit" class="admin-nav-link" style="width:auto;cursor:pointer">
     <i class="ti ti-search" aria-hidden="true"></i> {{ self.t("admin-users-search") }}
   </button>

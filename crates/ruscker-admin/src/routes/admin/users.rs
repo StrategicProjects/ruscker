@@ -1303,8 +1303,8 @@ fn parse_csv_users(body: &str) -> Result<Vec<CsvRow>, &'static str> {
         // single field are separated by `;` — normalize to `,` so the
         // shared `parse_groups` splits them.
         let groups = db::users::parse_groups(&csv_unguard(&get(&f, i_groups)).replace(';', ","));
-        let email_raw = csv_unguard(&get(&f, i_email));
-        let email = db::users::normalize_email(email_raw).unwrap_or_default();
+        let email_field = get(&f, i_email);
+        let email = db::users::normalize_email(csv_unguard(&email_field)).unwrap_or_default();
 
         let error = if !db::users::is_valid_username(&username) {
             Some("bad-username")

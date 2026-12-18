@@ -2539,3 +2539,140 @@ async fn csv_skipped_row_does_not_reserve_its_email_and_create_audits_profile() 
     .expect("creation with an e-mail must leave a user.profile audit row");
     assert!(diff.contains("new@example.org"), "{diff}");
 }
+
+/// The CSV preview must name the same rows the confirm step creates. With a
+/// username repeated in the file, the repeat is the skipped row — and it must
+/// not take its e-mail away from the valid row that follows.
+#[tokio::test]
+async fn csv_preview_agrees_with_confirm_on_a_repeated_username() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool);
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    let sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let app = router(state.clone());
+
+    let csv = "username,role,password,groups,setor,email,celular\r\n\
+               alice,viewer,ValidPass9!,team-a,,first@example.org,\r\n\
+               alice,viewer,ValidPass9!,team-a,,second@example.org,\r\n\
+               bob,viewer,ValidPass9!,team-a,,second@example.org,\r\n";
+    let boundary = "RUSCKER-CSV-BOUNDARY";
+    let multipart = format!(
+        "--{boundary}\r\n\
+         Content-Disposition: form-data; name=\"file\"; filename=\"users.csv\"\r\n\
+         Content-Type: text/csv\r\n\r\n\
+         {csv}\
+         --{boundary}--\r\n"
+    );
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users/import")
+                .header("cookie", format!("{COOKIE_NAME}={sid}"))
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(multipart))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = String::from_utf8(
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    // Which rows, not how many: the totals are 2 + 1 with or without the
+    // rule. Rows come in file order: alice, the repeated alice, bob.
+    let states: Vec<bool> = body
+        .split("<tr>")
+        .filter(|row| row.contains("pill pill-state-"))
+        .map(|row| row.contains("pill pill-state-active"))
+        .collect();
+    assert_eq!(states, vec![true, false, true], "alice, repeated alice, bob");
+
+    let loc = post_form_location(
+        &app,
+        &sid,
+        "/admin/users/import/confirm",
+        &format!("raw_csv={}", urlencoding::encode(csv)),
+    )
+    .await;
+    assert_eq!(loc, "/admin/users?flash=imported&n=2&skipped=1");
+    let bob = ruscker_admin::db::users::fetch(&db, "bob").await.unwrap().unwrap();
+    assert_eq!(bob.email.as_deref(), Some("second@example.org"));
+}
+
+/// A scoped Editor is never told WHO holds an address — not for an account
+/// they can see either (a name for some conflicts and none for others would
+/// tell them an older, out-of-scope account shares it), and not through a
+/// `conflict=` value placed in the URL.
+#[tokio::test]
+async fn an_editor_is_never_shown_the_owner_of_a_conflicting_email() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool);
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    let team_a = ["team-a".to_string()];
+    ruscker_admin::db::users::create(&db, "ed1", "ValidPass9!", Role::Editor, false, &team_a, None)
+        .await
+        .unwrap();
+    for who in ["visible.owner", "other.user"] {
+        ruscker_admin::db::users::create(&db, who, "ValidPass9!", Role::Viewer, false, &team_a, None)
+            .await
+            .unwrap();
+    }
+    ruscker_admin::db::users::update_profile(&db, "visible.owner", None, Some("v@example.org"), None, None)
+        .await
+        .unwrap();
+    let app = router(state.clone());
+    let ed_sid = state
+        .admin_sessions
+        .create(Role::Editor, Some("ed1".into()))
+        .await;
+
+    let loc = post_form_location(
+        &app,
+        &ed_sid,
+        "/admin/users/other.user/edit",
+        "role=viewer&groups=team-a&email=v%40example.org",
+    )
+    .await;
+    assert_eq!(loc, "/admin/users/other.user/edit?flash=email-exists");
+
+    let body = get_body(
+        &app,
+        &ed_sid,
+        "/admin/users/other.user/edit?flash=email-exists&conflict=root",
+    )
+    .await;
+    assert!(!body.contains("/admin/users/root/edit"), "forged owner must not render");
+
+    // The Admin does get the name.
+    let admin_sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let loc = post_form_location(
+        &app,
+        &admin_sid,
+        "/admin/users/other.user/edit",
+        "role=viewer&groups=team-a&email=v%40example.org",
+    )
+    .await;
+    assert_eq!(
+        loc,
+        "/admin/users/other.user/edit?flash=email-exists&conflict=visible.owner"
+    );
+}

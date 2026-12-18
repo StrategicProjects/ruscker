@@ -92,7 +92,7 @@
 
       <label class="admin-login-field" style="margin:0">
         <span class="admin-login-label">{{ self.t("admin-users-email") }}</span>
-        <input type="email" name="email" value="{{ user.email.clone().unwrap_or_default() }}" autocapitalize="none"
+        <input type="text" inputmode="email" name="email" value="{{ user.email.clone().unwrap_or_default() }}" autocapitalize="none"
                placeholder="nome@orgao.gov.br">
       </label>
 

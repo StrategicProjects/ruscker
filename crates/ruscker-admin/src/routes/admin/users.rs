@@ -317,7 +317,12 @@ async fn check_email_input(
     }
     match db::users::find_by_email(pool, &email, exclude_username).await {
         Ok(Some(owner)) => {
-            let visible_owner = scope.may_touch_user(&owner).then_some(owner.username);
+            // The owner is named only to an Admin. The lookup returns the
+            // OLDEST owner over all accounts; a scoped Editor who got a
+            // name for some conflicts and none for others could tell that an
+            // address they see on a visible account is also held by an
+            // older account outside their scope.
+            let visible_owner = scope.unscoped.then_some(owner.username);
             Ok(EmailCheck::Conflict(visible_owner))
         }
         Ok(None) => Ok(EmailCheck::Ok(Some(email))),
@@ -442,7 +447,9 @@ async fn index(
     let conflict_user = (flash == "email-exists")
         .then(|| q.conflict.as_deref().map(db::users::normalize_username))
         .flatten()
-        .filter(|u| db::users::is_valid_username(u));
+        // Query-string value: shown only to an Admin (see
+        // `check_email_input`), never as a name an Editor could be fed.
+        .filter(|u| scope.unscoped && db::users::is_valid_username(u));
     let duplicate_email_count = if scope.unscoped {
         match db::users::duplicate_email_count(pool).await {
             Ok(n) => n,
@@ -785,7 +792,9 @@ async fn edit(
     let conflict_user = (flash == "email-exists")
         .then(|| q.conflict.as_deref().map(db::users::normalize_username))
         .flatten()
-        .filter(|u| db::users::is_valid_username(u));
+        // Query-string value: shown only to an Admin (see
+        // `check_email_input`), never as a name an Editor could be fed.
+        .filter(|u| scope.unscoped && db::users::is_valid_username(u));
     // MFA is a security control and remains Admin-only. Editors neither see
     // enrollment state nor receive the reset form.
     let mfa_enrolled_at = if scope.unscoped {
@@ -1435,16 +1444,26 @@ async fn import(
     // imported — the same rule the confirm step applies, where an address is
     // reserved after a successful insert. A row skipped for another reason
     // (its username already exists) must not block a later valid row.
+    // The same goes for a username repeated in the file: the confirm step
+    // creates the first and the second fails as existing, so the preview
+    // shows the repeat as "exists — skipped" and does not let it take an
+    // address.
     let mut seen_emails = std::collections::HashSet::new();
+    let mut seen_usernames = std::collections::HashSet::new();
     for r in &mut rows {
         if r.error.is_none() {
-            if matches!(db::users::fetch(pool, &r.username).await, Ok(Some(_))) {
+            if seen_usernames.contains(&r.username)
+                || matches!(db::users::fetch(pool, &r.username).await, Ok(Some(_)))
+            {
                 r.exists = true;
-            } else if !r.email.is_empty() {
-                if existing_emails.contains_key(&r.email) {
-                    r.error = Some("email-exists");
-                } else if !seen_emails.insert(r.email.clone()) {
-                    r.error = Some("duplicate-email");
+            } else if !r.email.is_empty() && existing_emails.contains_key(&r.email) {
+                r.error = Some("email-exists");
+            } else if !r.email.is_empty() && seen_emails.contains(&r.email) {
+                r.error = Some("duplicate-email");
+            } else {
+                seen_usernames.insert(r.username.clone());
+                if !r.email.is_empty() {
+                    seen_emails.insert(r.email.clone());
                 }
             }
         }

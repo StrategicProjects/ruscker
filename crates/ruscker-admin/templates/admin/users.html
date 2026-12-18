@@ -188,6 +188,9 @@
 {# Live region (#1057): the form swaps `#live-users` in place instead of
    reloading; `sort`/`dir` ride as hidden inputs (their defaults are
    dropped from the URL), and the header sort is server-side. #}
+{# Always-present wrapper so the live filter (#1057) refreshes the banner
+   too: it sits outside `#live-users`, and its link depends on the filter. #}
+<div id="users-duplicates-banner" data-live-sync>
 {% if unscoped && duplicate_email_count > 0 %}
 <div class="admin-login-error mb-3" role="status">
   <i class="ti ti-alert-triangle" aria-hidden="true"></i>
@@ -199,6 +202,7 @@
   {% endif %}
 </div>
 {% endif %}
+</div>
 
 <form method="get" action="{{ base }}/admin/users" class="admin-table-toolbar"
       id="users-filter" data-live="#live-users"

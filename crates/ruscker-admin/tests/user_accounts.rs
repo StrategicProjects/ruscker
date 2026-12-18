@@ -2100,3 +2100,579 @@ async fn a_session_is_bound_to_the_account_id_not_the_name() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
 }
+
+#[tokio::test]
+async fn duplicate_and_invalid_emails_are_rejected_on_create_edit_and_csv() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool);
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    let admin_sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let app = router(state.clone());
+
+    // 1. Create first user with mixed-case e-mail -> normalized & saved.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "username=ana.silva&password=ValidPass9!&role=viewer&groups=team-a&email=Ana.Silva%40Example.ORG",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=created"
+    );
+    let ana = ruscker_admin::db::users::fetch(&db, "ana.silva")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ana.email.as_deref(), Some("ana.silva@example.org"));
+
+    // 2. Creating a second user with the same e-mail (different case) fails with conflict.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "username=ana.mendes&password=ValidPass9!&role=viewer&groups=team-a&email=ana.silva%40example.org",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=email-exists&conflict=ana.silva"
+    );
+    assert!(ruscker_admin::db::users::fetch(&db, "ana.mendes")
+        .await
+        .unwrap()
+        .is_none());
+
+    // 3. Invalid e-mail is rejected with bad-email.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "username=carla&password=ValidPass9!&role=viewer&groups=team-a&email=not-an-email",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=bad-email"
+    );
+    assert!(ruscker_admin::db::users::fetch(&db, "carla")
+        .await
+        .unwrap()
+        .is_none());
+
+    // 4. Editing own account keeping the same e-mail succeeds; taking another user's fails.
+    ruscker_admin::db::users::create_with_profile(
+        &db,
+        "bruno",
+        "ValidPass9!",
+        Role::Viewer,
+        false,
+        &["team-a".to_string()],
+        ruscker_admin::db::users::ProfileInput {
+            setor: None,
+            email: Some("bruno@example.org"),
+            celular: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users/bruno/edit")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "role=viewer&groups=team-a&email=bruno%40example.org",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=saved"
+    );
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users/bruno/edit")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "role=viewer&groups=team-a&email=ana.silva%40example.org",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users/bruno/edit?flash=email-exists&conflict=ana.silva"
+    );
+
+    // 5. Scoped Editor hitting an out-of-scope account's e-mail does not leak its username.
+    ruscker_admin::db::users::update_profile(
+        &db,
+        "root",
+        None,
+        Some("admin@example.org"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    ruscker_admin::db::users::create(
+        &db,
+        "ed1",
+        "ValidPass9!",
+        Role::Editor,
+        false,
+        &["team-a".to_string()],
+        None,
+    )
+    .await
+    .unwrap();
+    let ed_sid = state
+        .admin_sessions
+        .create(Role::Editor, Some("ed1".into()))
+        .await;
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users")
+                .header("cookie", format!("{COOKIE_NAME}={ed_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "username=novo.ed&password=ValidPass9!&role=viewer&groups=team-a&email=admin%40example.org",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=email-exists"
+    );
+
+    // 6. CSV import confirm skips existing e-mails, in-CSV duplicates, and invalid e-mails.
+    let csv = "username,role,password,groups,setor,email,celular\n\
+               ok.user,viewer,ValidPass9!,team-a,,ok.user@example.org,\n\
+               dup.csv,viewer,ValidPass9!,team-a,,OK.USER@example.org,\n\
+               dup.db,viewer,ValidPass9!,team-a,,ana.silva@example.org,\n\
+               bad.mail,viewer,ValidPass9!,team-a,,invalid-mail,\n";
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users/import/confirm")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!("raw_csv={}", urlencoding::encode(csv))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=imported&n=1&skipped=3"
+    );
+    assert!(ruscker_admin::db::users::fetch(&db, "ok.user")
+        .await
+        .unwrap()
+        .is_some());
+    assert!(ruscker_admin::db::users::fetch(&db, "dup.csv")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(ruscker_admin::db::users::fetch(&db, "dup.db")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(ruscker_admin::db::users::fetch(&db, "bad.mail")
+        .await
+        .unwrap()
+        .is_none());
+}
+
+/// POST a urlencoded form as the given session and return the `Location`.
+async fn post_form_location(app: &axum::Router, sid: &str, uri: &str, body: &str) -> String {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("cookie", format!("{COOKIE_NAME}={sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    resp.headers()
+        .get("location")
+        .map(|v| v.to_str().unwrap().to_string())
+        .unwrap_or_default()
+}
+
+/// GET a page as the given session and return its body.
+async fn get_body(app: &axum::Router, sid: &str, uri: &str) -> String {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header("cookie", format!("{COOKIE_NAME}={sid}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    String::from_utf8(
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap()
+}
+
+/// Accounts that ALREADY share an e-mail (created before uniqueness was
+/// enforced) must stay editable: saving an unrelated field with the e-mail
+/// untouched goes through, while moving a third account onto the shared
+/// address is still refused.
+#[tokio::test]
+async fn legacy_duplicate_emails_do_not_block_unrelated_edits() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool);
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    // `update_profile` is the storage layer: it does not check uniqueness,
+    // which is how the legacy pair is seeded here.
+    for who in ["old.one", "old.two", "third"] {
+        ruscker_admin::db::users::create(&db, who, "ValidPass9!", Role::Viewer, false, &[], None)
+            .await
+            .unwrap();
+    }
+    for who in ["old.one", "old.two"] {
+        ruscker_admin::db::users::update_profile(&db, who, None, Some("team@example.org"), None, None)
+            .await
+            .unwrap();
+    }
+    let sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let app = router(state.clone());
+
+    // Unrelated edit (department + groups), e-mail untouched — also when the
+    // form sends it in another case.
+    let loc = post_form_location(
+        &app,
+        &sid,
+        "/admin/users/old.one/edit",
+        "role=viewer&groups=team-a&setor=Ops&email=Team%40Example.org",
+    )
+    .await;
+    assert_eq!(loc, "/admin/users?flash=saved");
+    let one = ruscker_admin::db::users::fetch(&db, "old.one").await.unwrap().unwrap();
+    assert_eq!(one.setor.as_deref(), Some("Ops"));
+    assert_eq!(one.email.as_deref(), Some("team@example.org"));
+
+    // The inline profile form takes the same path.
+    let loc = post_form_location(
+        &app,
+        &sid,
+        "/admin/users/old.two/profile",
+        "setor=Fin&email=team%40example.org&celular=",
+    )
+    .await;
+    assert_eq!(loc, "/admin/users?flash=saved");
+
+    // A NEW conflict is still refused.
+    let loc = post_form_location(
+        &app,
+        &sid,
+        "/admin/users/third/edit",
+        "role=viewer&groups=&email=team%40example.org",
+    )
+    .await;
+    assert!(
+        loc.starts_with("/admin/users/third/edit?flash=email-exists"),
+        "{loc}"
+    );
+}
+
+/// The duplicate filter compares against every account, so it is Admin-only:
+/// for a scoped Editor `?duplicates=1` is ignored, otherwise a visible row
+/// showing up there would reveal an out-of-scope account with the same
+/// address.
+#[tokio::test]
+async fn the_duplicates_filter_is_ignored_for_a_scoped_editor() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool);
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    let team_a = ["team-a".to_string()];
+    let team_b = ["team-b".to_string()];
+    ruscker_admin::db::users::create(&db, "ed1", "ValidPass9!", Role::Editor, false, &team_a, None)
+        .await
+        .unwrap();
+    ruscker_admin::db::users::create(&db, "shares.mail", "ValidPass9!", Role::Viewer, false, &team_a, None)
+        .await
+        .unwrap();
+    ruscker_admin::db::users::create(&db, "plain.user", "ValidPass9!", Role::Viewer, false, &team_a, None)
+        .await
+        .unwrap();
+    ruscker_admin::db::users::create(&db, "hidden.user", "ValidPass9!", Role::Viewer, false, &team_b, None)
+        .await
+        .unwrap();
+    for who in ["shares.mail", "hidden.user"] {
+        ruscker_admin::db::users::update_profile(&db, who, None, Some("same@example.org"), None, None)
+            .await
+            .unwrap();
+    }
+    let app = router(state.clone());
+
+    let ed_sid = state
+        .admin_sessions
+        .create(Role::Editor, Some("ed1".into()))
+        .await;
+    let body = get_body(&app, &ed_sid, "/admin/users?duplicates=1").await;
+    // Filter ignored: the Editor's ordinary list, with the account that has
+    // no duplicate still in it.
+    assert!(body.contains("/admin/users/plain.user/edit"), "filter must not apply");
+    assert!(body.contains("/admin/users/shares.mail/edit"));
+    assert!(!body.contains("hidden.user"));
+
+    // For the Admin it filters.
+    let admin_sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let body = get_body(&app, &admin_sid, "/admin/users?duplicates=1").await;
+    assert!(body.contains("/admin/users/shares.mail/edit"));
+    assert!(body.contains("/admin/users/hidden.user/edit"));
+    assert!(!body.contains("/admin/users/plain.user/edit"));
+}
+
+/// A CSV row that is skipped because its username already exists must not
+/// reserve its e-mail: a later, valid row with that address is imported.
+/// And an account created with an e-mail leaves a `user.profile` audit row.
+#[tokio::test]
+async fn csv_skipped_row_does_not_reserve_its_email_and_create_audits_profile() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool.clone());
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    ruscker_admin::db::users::create(&db, "existing.user", "ValidPass9!", Role::Viewer, false, &[], None)
+        .await
+        .unwrap();
+    let sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let app = router(state.clone());
+
+    let csv = "username,role,password,groups,setor,email,celular\n\
+               existing.user,viewer,ValidPass9!,team-a,,new@example.org,\n\
+               new.user,viewer,ValidPass9!,team-a,,new@example.org,\n";
+    let loc = post_form_location(
+        &app,
+        &sid,
+        "/admin/users/import/confirm",
+        &format!("raw_csv={}", urlencoding::encode(csv)),
+    )
+    .await;
+    assert_eq!(loc, "/admin/users?flash=imported&n=1&skipped=1");
+    let new = ruscker_admin::db::users::fetch(&db, "new.user").await.unwrap().unwrap();
+    assert_eq!(new.email.as_deref(), Some("new@example.org"));
+
+    let (diff,): (String,) = sqlx::query_as(
+        "SELECT diff_json FROM audit_log WHERE action = 'user.profile' AND target = 'user:new.user'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("creation with an e-mail must leave a user.profile audit row");
+    assert!(diff.contains("new@example.org"), "{diff}");
+}
+
+/// The CSV preview must name the same rows the confirm step creates. With a
+/// username repeated in the file, the repeat is the skipped row — and it must
+/// not take its e-mail away from the valid row that follows.
+#[tokio::test]
+async fn csv_preview_agrees_with_confirm_on_a_repeated_username() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool);
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    let sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let app = router(state.clone());
+
+    let csv = "username,role,password,groups,setor,email,celular\r\n\
+               alice,viewer,ValidPass9!,team-a,,first@example.org,\r\n\
+               alice,viewer,ValidPass9!,team-a,,second@example.org,\r\n\
+               bob,viewer,ValidPass9!,team-a,,second@example.org,\r\n";
+    let boundary = "RUSCKER-CSV-BOUNDARY";
+    let multipart = format!(
+        "--{boundary}\r\n\
+         Content-Disposition: form-data; name=\"file\"; filename=\"users.csv\"\r\n\
+         Content-Type: text/csv\r\n\r\n\
+         {csv}\
+         --{boundary}--\r\n"
+    );
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users/import")
+                .header("cookie", format!("{COOKIE_NAME}={sid}"))
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(multipart))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = String::from_utf8(
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    // Which rows, not how many: the totals are 2 + 1 with or without the
+    // rule. Rows come in file order: alice, the repeated alice, bob.
+    let states: Vec<bool> = body
+        .split("<tr>")
+        .filter(|row| row.contains("pill pill-state-"))
+        .map(|row| row.contains("pill pill-state-active"))
+        .collect();
+    assert_eq!(states, vec![true, false, true], "alice, repeated alice, bob");
+
+    let loc = post_form_location(
+        &app,
+        &sid,
+        "/admin/users/import/confirm",
+        &format!("raw_csv={}", urlencoding::encode(csv)),
+    )
+    .await;
+    assert_eq!(loc, "/admin/users?flash=imported&n=2&skipped=1");
+    let bob = ruscker_admin::db::users::fetch(&db, "bob").await.unwrap().unwrap();
+    assert_eq!(bob.email.as_deref(), Some("second@example.org"));
+}
+
+/// A scoped Editor is never told WHO holds an address — not for an account
+/// they can see either (a name for some conflicts and none for others would
+/// tell them an older, out-of-scope account shares it), and not through a
+/// `conflict=` value placed in the URL.
+#[tokio::test]
+async fn an_editor_is_never_shown_the_owner_of_a_conflicting_email() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool);
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    let team_a = ["team-a".to_string()];
+    ruscker_admin::db::users::create(&db, "ed1", "ValidPass9!", Role::Editor, false, &team_a, None)
+        .await
+        .unwrap();
+    for who in ["visible.owner", "other.user"] {
+        ruscker_admin::db::users::create(&db, who, "ValidPass9!", Role::Viewer, false, &team_a, None)
+            .await
+            .unwrap();
+    }
+    ruscker_admin::db::users::update_profile(&db, "visible.owner", None, Some("v@example.org"), None, None)
+        .await
+        .unwrap();
+    let app = router(state.clone());
+    let ed_sid = state
+        .admin_sessions
+        .create(Role::Editor, Some("ed1".into()))
+        .await;
+
+    let loc = post_form_location(
+        &app,
+        &ed_sid,
+        "/admin/users/other.user/edit",
+        "role=viewer&groups=team-a&email=v%40example.org",
+    )
+    .await;
+    assert_eq!(loc, "/admin/users/other.user/edit?flash=email-exists");
+
+    let body = get_body(
+        &app,
+        &ed_sid,
+        "/admin/users/other.user/edit?flash=email-exists&conflict=root",
+    )
+    .await;
+    assert!(!body.contains("/admin/users/root/edit"), "forged owner must not render");
+
+    // The Admin does get the name.
+    let admin_sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let loc = post_form_location(
+        &app,
+        &admin_sid,
+        "/admin/users/other.user/edit",
+        "role=viewer&groups=team-a&email=v%40example.org",
+    )
+    .await;
+    assert_eq!(
+        loc,
+        "/admin/users/other.user/edit?flash=email-exists&conflict=visible.owner"
+    );
+}

@@ -60,12 +60,44 @@ pub struct UserCounts {
 pub struct UserFilter<'a> {
     pub search: &'a str,
     pub visible_groups: Option<&'a [String]>,
+    pub duplicates_only: bool,
 }
 
 /// Normalize a username for storage/lookup: trimmed + lowercased.
 /// Usernames are case-insensitive and unique.
 pub fn normalize_username(raw: &str) -> String {
     raw.trim().to_lowercase()
+}
+
+/// Normalize an optional e-mail address for storage and uniqueness checks:
+/// trimmed + lowercased; blank values become `None`.
+pub fn normalize_email(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_lowercase())
+}
+
+/// Pragmatic syntax check for a non-empty, normalized e-mail address:
+/// single `@`, non-empty local part, domain with at least one dot and no
+/// leading/trailing/consecutive dots, max 254 chars, no whitespace or control
+/// characters.
+pub fn is_valid_email(raw: &str) -> bool {
+    let email = raw.trim();
+    if email.is_empty()
+        || email.len() > 254
+        || email.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains("..")
 }
 
 /// A username is safe iff it's non-empty and made only of identifier-ish
@@ -445,6 +477,15 @@ fn push_visibility_postgres(
     qb.push(")");
 }
 
+const DUPLICATE_EMAIL_PREDICATE: &str = " AND email IS NOT NULL AND trim(email) <> '' \
+    AND lower(trim(email)) IN (\
+        SELECT lower(trim(email)) \
+          FROM users \
+         WHERE email IS NOT NULL AND trim(email) <> '' \
+         GROUP BY lower(trim(email)) \
+        HAVING COUNT(*) > 1\
+    )";
+
 /// Count the users matching a search term — the total behind
 /// [`list_page`]'s pagination (#999). A blank `search` counts every
 /// account; otherwise it's the same case-insensitive substring filter
@@ -457,6 +498,9 @@ pub async fn count_filtered(db: &ConfigDb, filter: &UserFilter<'_>) -> Result<i6
                 sqlx::QueryBuilder::new("SELECT COUNT(*) FROM users WHERE 1=1");
             push_search_sqlite(&mut qb, search);
             push_visibility_sqlite(&mut qb, filter.visible_groups);
+            if filter.duplicates_only {
+                qb.push(DUPLICATE_EMAIL_PREDICATE);
+            }
             qb.build_query_as().fetch_one(pool).await
         }
         ConfigDb::Postgres(pool) => {
@@ -464,6 +508,9 @@ pub async fn count_filtered(db: &ConfigDb, filter: &UserFilter<'_>) -> Result<i6
                 sqlx::QueryBuilder::new("SELECT COUNT(*) FROM users WHERE 1=1");
             push_search_postgres(&mut qb, search);
             push_visibility_postgres(&mut qb, filter.visible_groups);
+            if filter.duplicates_only {
+                qb.push(DUPLICATE_EMAIL_PREDICATE);
+            }
             qb.build_query_as().fetch_one(pool).await
         }
     }
@@ -586,12 +633,20 @@ async fn list_with(
                    FROM users
                   WHERE 1=1";
     let search = filter.search.trim();
+    let order_sql = if filter.duplicates_only && order == UserOrder::CreatedDesc {
+        " ORDER BY lower(trim(email)) ASC, created_at ASC, username ASC"
+    } else {
+        order.sql()
+    };
     let rows: Vec<Row> = match db {
         ConfigDb::Sqlite(pool) => {
             let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> = sqlx::QueryBuilder::new(SELECT);
             push_search_sqlite(&mut qb, search);
             push_visibility_sqlite(&mut qb, filter.visible_groups);
-            qb.push(order.sql());
+            if filter.duplicates_only {
+                qb.push(DUPLICATE_EMAIL_PREDICATE);
+            }
+            qb.push(order_sql);
             if let Some((limit, offset)) = page {
                 qb.push(" LIMIT ").push_bind(limit).push(" OFFSET ").push_bind(offset);
             }
@@ -601,7 +656,10 @@ async fn list_with(
             let mut qb: sqlx::QueryBuilder<sqlx::Postgres> = sqlx::QueryBuilder::new(SELECT);
             push_search_postgres(&mut qb, search);
             push_visibility_postgres(&mut qb, filter.visible_groups);
-            qb.push(order.sql());
+            if filter.duplicates_only {
+                qb.push(DUPLICATE_EMAIL_PREDICATE);
+            }
+            qb.push(order_sql);
             if let Some((limit, offset)) = page {
                 qb.push(" LIMIT ").push_bind(limit).push(" OFFSET ").push_bind(offset);
             }
@@ -648,6 +706,131 @@ pub async fn fetch(db: &ConfigDb, username: &str) -> Result<Option<UserRow>> {
     }
     .with_context(|| format!("fetch user {username}"))?;
     Ok(row.map(|(id, u, r, m, g, c, by, se, em, ce)| row_from(id, u, r, m, g, c, by, se, em, ce)))
+}
+
+/// Fetch the oldest user account owning `email` (case-insensitive, trimmed),
+/// optionally excluding `exclude_username` (used when editing an existing user).
+/// Returns `None` when `email` is blank or no other account holds it.
+pub async fn find_by_email(
+    db: &ConfigDb,
+    email: &str,
+    exclude_username: Option<&str>,
+) -> Result<Option<UserRow>> {
+    type Row = (
+        String,
+        String,
+        String,
+        bool,
+        String,
+        DateTime<Utc>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let Some(email) = normalize_email(email) else {
+        return Ok(None);
+    };
+    let exclude = exclude_username.map(normalize_username);
+    let row: Option<Row> = match db {
+        ConfigDb::Sqlite(pool) => match exclude {
+            Some(ref u) => {
+                sqlx::query_as(
+                    "SELECT id, username, role, must_change_password, groups, created_at, created_by, setor, email, celular
+                       FROM users
+                      WHERE lower(trim(email)) = ? AND username <> ?
+                      ORDER BY created_at ASC, username ASC
+                      LIMIT 1",
+                )
+                .bind(&email)
+                .bind(u)
+                .fetch_optional(pool)
+                .await
+            }
+            None => {
+                sqlx::query_as(
+                    "SELECT id, username, role, must_change_password, groups, created_at, created_by, setor, email, celular
+                       FROM users
+                      WHERE lower(trim(email)) = ?
+                      ORDER BY created_at ASC, username ASC
+                      LIMIT 1",
+                )
+                .bind(&email)
+                .fetch_optional(pool)
+                .await
+            }
+        },
+        ConfigDb::Postgres(pool) => match exclude {
+            Some(ref u) => {
+                sqlx::query_as(
+                    "SELECT id, username, role, must_change_password, groups, created_at, created_by, setor, email, celular
+                       FROM users
+                      WHERE lower(trim(email)) = $1 AND username <> $2
+                      ORDER BY created_at ASC, username ASC
+                      LIMIT 1",
+                )
+                .bind(&email)
+                .bind(u)
+                .fetch_optional(pool)
+                .await
+            }
+            None => {
+                sqlx::query_as(
+                    "SELECT id, username, role, must_change_password, groups, created_at, created_by, setor, email, celular
+                       FROM users
+                      WHERE lower(trim(email)) = $1
+                      ORDER BY created_at ASC, username ASC
+                      LIMIT 1",
+                )
+                .bind(&email)
+                .fetch_optional(pool)
+                .await
+            }
+        },
+    }
+    .context("find user by email")?;
+    Ok(row.map(|(id, u, r, m, g, c, by, se, em, ce)| row_from(id, u, r, m, g, c, by, se, em, ce)))
+}
+
+/// Map of every normalized non-empty e-mail currently in `users` to its
+/// oldest owning username. Used by CSV import preview to flag conflicts in
+/// a single query instead of per-row lookups.
+pub async fn existing_emails(db: &ConfigDb) -> Result<std::collections::HashMap<String, String>> {
+    const SQL: &str = "SELECT lower(trim(email)), username
+                         FROM users
+                        WHERE email IS NOT NULL AND trim(email) <> ''
+                        ORDER BY created_at ASC, username ASC";
+    let rows: Vec<(String, String)> = match db {
+        ConfigDb::Sqlite(pool) => sqlx::query_as(SQL).fetch_all(pool).await,
+        ConfigDb::Postgres(pool) => sqlx::query_as(SQL).fetch_all(pool).await,
+    }
+    .context("list existing emails")?;
+    let mut map = std::collections::HashMap::with_capacity(rows.len());
+    for (email, username) in rows {
+        map.entry(email).or_insert(username);
+    }
+    Ok(map)
+}
+
+/// Count how many user accounts share a non-empty normalized e-mail with at
+/// least one other account.
+pub async fn duplicate_email_count(db: &ConfigDb) -> Result<i64> {
+    const SQL: &str = "SELECT COUNT(*)
+                         FROM users
+                        WHERE email IS NOT NULL AND trim(email) <> ''
+                          AND lower(trim(email)) IN (
+                              SELECT lower(trim(email))
+                                FROM users
+                               WHERE email IS NOT NULL AND trim(email) <> ''
+                               GROUP BY lower(trim(email))
+                              HAVING COUNT(*) > 1
+                          )";
+    let (n,): (i64,) = match db {
+        ConfigDb::Sqlite(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
+        ConfigDb::Postgres(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
+    }
+    .context("count duplicate email accounts")?;
+    Ok(n)
 }
 
 /// Fetch one user by the account's permanent id (the `sub` an SSO client
@@ -816,6 +999,14 @@ fn dummy_hash() -> &'static str {
     H.get_or_init(|| hash_password("ruscker-timing-decoy").expect("hash dummy"))
 }
 
+/// Optional profile fields supplied on account creation.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProfileInput<'a> {
+    pub setor: Option<&'a str>,
+    pub email: Option<&'a str>,
+    pub celular: Option<&'a str>,
+}
+
 /// Create a new user. `must_change` marks the optional first-login
 /// password-change prompt. Errors if the username already exists.
 pub async fn create(
@@ -827,7 +1018,46 @@ pub async fn create(
     groups: &[String],
     actor: Option<&str>,
 ) -> Result<()> {
+    create_with_profile(
+        db,
+        username,
+        password,
+        role,
+        must_change,
+        groups,
+        ProfileInput::default(),
+        actor,
+    )
+    .await
+}
+
+/// Create a new user together with its optional profile fields (`setor`,
+/// normalized `email`, `celular`) in a single transaction.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_with_profile(
+    db: &ConfigDb,
+    username: &str,
+    password: &str,
+    role: Role,
+    must_change: bool,
+    groups: &[String],
+    profile: ProfileInput<'_>,
+    actor: Option<&str>,
+) -> Result<()> {
+    fn norm(s: Option<&str>) -> Option<&str> {
+        s.map(str::trim).filter(|v| !v.is_empty())
+    }
     let username = normalize_username(username);
+    let setor = norm(profile.setor);
+    let email = profile.email.and_then(normalize_email);
+    let celular = norm(profile.celular);
+    // The initial profile gets its own `user.profile` audit row, written in
+    // the creation transaction, so the log shows the first e-mail an account
+    // had (`user.create` records only the role). No row when nothing was
+    // filled in.
+    let profile_diff = (setor.is_some() || email.is_some() || celular.is_some()).then(|| {
+        serde_json::json!({ "setor": setor, "email": email, "celular": celular }).to_string()
+    });
     // argon2id hashing is CPU-bound — blocking pool, not a tokio
     // worker (#744).
     let hash = {
@@ -846,8 +1076,8 @@ pub async fn create(
             sqlx::query(
                 "INSERT INTO users
                    (id, username, password_hash, role, must_change_password,
-                    groups, created_at, updated_at, created_by)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    groups, setor, email, celular, created_at, updated_at, created_by)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(&username)
@@ -855,6 +1085,9 @@ pub async fn create(
             .bind(role.as_str())
             .bind(must_change as i64)
             .bind(&groups)
+            .bind(setor)
+            .bind(&email)
+            .bind(celular)
             .bind(now)
             .bind(now)
             .bind(actor)
@@ -862,6 +1095,19 @@ pub async fn create(
             .await
             .with_context(|| format!("insert user {username}"))?;
             audit(&mut tx, actor, "user.create", &username, &role, now).await?;
+            if let Some(diff) = &profile_diff {
+                sqlx::query(
+                    "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+                     VALUES (?, 'user.profile', ?, ?, ?)",
+                )
+                .bind(actor)
+                .bind(format!("user:{username}"))
+                .bind(diff)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .context("audit initial profile")?;
+            }
             tx.commit().await.context("commit user create")?;
         }
         ConfigDb::Postgres(pool) => {
@@ -869,8 +1115,8 @@ pub async fn create(
             sqlx::query(
                 "INSERT INTO users
                    (id, username, password_hash, role, must_change_password,
-                    groups, created_at, updated_at, created_by)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                    groups, setor, email, celular, created_at, updated_at, created_by)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             )
             .bind(&id)
             .bind(&username)
@@ -878,6 +1124,9 @@ pub async fn create(
             .bind(role.as_str())
             .bind(must_change)
             .bind(&groups)
+            .bind(setor)
+            .bind(&email)
+            .bind(celular)
             .bind(now)
             .bind(now)
             .bind(actor)
@@ -885,6 +1134,19 @@ pub async fn create(
             .await
             .with_context(|| format!("insert user {username}"))?;
             audit_pg(&mut tx, actor, "user.create", &username, &role, now).await?;
+            if let Some(diff) = &profile_diff {
+                sqlx::query(
+                    "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+                     VALUES ($1, 'user.profile', $2, $3, $4)",
+                )
+                .bind(actor)
+                .bind(format!("user:{username}"))
+                .bind(diff)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .context("audit initial profile")?;
+            }
             tx.commit().await.context("commit user create")?;
         }
     }
@@ -1054,7 +1316,7 @@ pub async fn update_account(
     let username = normalize_username(username);
     let groups = join_groups(update.groups);
     let setor = norm(update.setor);
-    let email = norm(update.email);
+    let email = update.email.and_then(normalize_email);
     let celular = norm(update.celular);
     let now = Utc::now();
     let target = format!("user:{username}");
@@ -1462,7 +1724,11 @@ pub async fn update_profile(
     fn norm(s: Option<&str>) -> Option<&str> {
         s.map(str::trim).filter(|v| !v.is_empty())
     }
-    let (setor, email, celular) = (norm(setor), norm(email), norm(celular));
+    let (setor, email, celular) = (
+        norm(setor),
+        email.and_then(normalize_email),
+        norm(celular),
+    );
     let username = normalize_username(username);
     let now = Utc::now();
     let target = format!("user:{username}");
@@ -1705,6 +1971,7 @@ mod tests {
         UserFilter {
             search,
             visible_groups: None,
+            duplicates_only: false,
         }
     }
 
@@ -2156,6 +2423,7 @@ mod tests {
         let filter = UserFilter {
             search: "",
             visible_groups: Some(&groups),
+            duplicates_only: false,
         };
 
         assert_eq!(count_filtered(&p, &filter).await.unwrap(), 1);
@@ -2177,6 +2445,7 @@ mod tests {
         let fail_closed = UserFilter {
             search: "",
             visible_groups: Some(&empty),
+            duplicates_only: false,
         };
         assert_eq!(count_filtered(&p, &fail_closed).await.unwrap(), 0);
         assert!(list_page(&p, &fail_closed, 50, 0)
@@ -2241,6 +2510,7 @@ mod tests {
         let scoped = UserFilter {
             search: "",
             visible_groups: Some(&leads),
+            duplicates_only: false,
         };
         assert_eq!(count_filtered(&db, &scoped).await.unwrap(), 1);
         assert_eq!(
@@ -2291,5 +2561,88 @@ mod tests {
         delete(&db, "ed", Some("root")).await.unwrap();
         assert!(fetch(&db, "ed").await.unwrap().is_none());
         assert_eq!(count_admins(&db).await.unwrap(), 1);
+    }
+
+    #[test]
+    fn email_normalization_and_validation() {
+        assert_eq!(normalize_email("  "), None);
+        assert_eq!(
+            normalize_email("  Ana.Silva@Example.ORG "),
+            Some("ana.silva@example.org".to_string())
+        );
+        assert!(is_valid_email("ana@example.org"));
+        assert!(is_valid_email("user+tag@sub.example.com"));
+        assert!(!is_valid_email(""));
+        assert!(!is_valid_email("no-at-sign.org"));
+        assert!(!is_valid_email("@example.org"));
+        assert!(!is_valid_email("ana@localhost"));
+        assert!(!is_valid_email("ana@.example.org"));
+        assert!(!is_valid_email("ana@example.org."));
+        assert!(!is_valid_email("ana@example..org"));
+        assert!(!is_valid_email("ana@a@example.org"));
+        assert!(!is_valid_email("ana silva@example.org"));
+    }
+
+    #[tokio::test]
+    async fn email_lookup_and_duplicate_filter() {
+        let db = pool().await;
+        create_with_profile(
+            &db,
+            "alice",
+            "Correct#Pass9",
+            Role::Viewer,
+            false,
+            &[],
+            ProfileInput {
+                setor: Some("Ops"),
+                email: Some("  Alice@Example.ORG "),
+                celular: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let alice = fetch(&db, "alice").await.unwrap().unwrap();
+        assert_eq!(alice.email.as_deref(), Some("alice@example.org"));
+
+        // Case-insensitive lookup + exclude_username.
+        let found = find_by_email(&db, "ALICE@example.org", None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.username, "alice");
+        assert!(find_by_email(&db, "alice@example.org", Some("alice"))
+            .await
+            .unwrap()
+            .is_none());
+
+        // Seed a legacy duplicate directly via SQL to verify detection.
+        create(&db, "alice.dup", "Correct#Pass9", Role::Viewer, false, &[], None)
+            .await
+            .unwrap();
+        update_profile(&db, "alice.dup", None, Some("alice@example.org"), None, None)
+            .await
+            .unwrap();
+        create(&db, "bob", "Correct#Pass9", Role::Viewer, false, &[], None)
+            .await
+            .unwrap();
+        update_profile(&db, "bob", None, Some("bob@example.org"), None, None)
+            .await
+            .unwrap();
+
+        assert_eq!(duplicate_email_count(&db).await.unwrap(), 2);
+        let dup_filter = UserFilter {
+            search: "",
+            visible_groups: None,
+            duplicates_only: true,
+        };
+        assert_eq!(count_filtered(&db, &dup_filter).await.unwrap(), 2);
+        let dup_rows = list_page(&db, &dup_filter, 50, 0).await.unwrap();
+        let names: Vec<&str> = dup_rows.iter().map(|r| r.username.as_str()).collect();
+        assert_eq!(names, vec!["alice", "alice.dup"]);
+
+        let emails = existing_emails(&db).await.unwrap();
+        assert_eq!(emails.get("alice@example.org").map(String::as_str), Some("alice"));
+        assert_eq!(emails.get("bob@example.org").map(String::as_str), Some("bob"));
     }
 }

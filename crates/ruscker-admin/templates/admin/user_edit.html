@@ -14,10 +14,16 @@
   </a>
 </div>
 
-{% if flash == "last-admin" || flash == "bad-input" || flash == "weak-password" || flash == "scope-role" || flash == "scope-groups" || flash == "self-edit" %}
+{% if flash == "last-admin" || flash == "bad-input" || flash == "bad-email" || flash == "email-exists" || flash == "weak-password" || flash == "scope-role" || flash == "scope-groups" || flash == "self-edit" %}
   <div class="admin-login-error mb-3" role="alert">
     <i class="ti ti-alert-circle" aria-hidden="true"></i>
     {% if flash == "last-admin" %}{{ self.t("admin-users-flash-last-admin") }}
+    {% else if flash == "bad-email" %}{{ self.t("admin-users-flash-bad-email") }}
+    {% else if flash == "email-exists" %}
+      {{ self.t("admin-users-flash-email-exists") }}
+      {% if let Some(owner) = conflict_user %}
+        (<a href="{{ base }}/admin/users/{{ owner }}/edit" class="underline font-medium">{{ owner }}</a>)
+      {% endif %}
     {% else if flash == "weak-password" %}{{ self.t("admin-users-flash-weak-password") }}
     {% else if flash == "scope-role" %}{{ self.t("admin-users-flash-scope-role") }}
     {% else if flash == "scope-groups" %}{{ self.t("admin-users-flash-scope-groups") }}
@@ -86,7 +92,7 @@
 
       <label class="admin-login-field" style="margin:0">
         <span class="admin-login-label">{{ self.t("admin-users-email") }}</span>
-        <input type="email" name="email" value="{{ user.email.clone().unwrap_or_default() }}" autocapitalize="none"
+        <input type="text" inputmode="email" name="email" value="{{ user.email.clone().unwrap_or_default() }}" autocapitalize="none"
                placeholder="nome@orgao.gov.br">
       </label>
 

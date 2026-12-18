@@ -78,8 +78,15 @@ struct UsersPage<'a> {
     /// (CSV import and account deletion); Editors may not.
     unscoped: bool,
     /// "" | "saved" | "created" | "deleted" | "last-admin" | "bad-input"
-    /// | "weak-password" | "exists" | "imported"
+    /// | "weak-password" | "exists" | "bad-email" | "email-exists" | "imported"
     flash: &'static str,
+    /// Owning username when `flash == "email-exists"` and the caller may
+    /// view that account.
+    conflict_user: Option<String>,
+    /// True when filtering to accounts that share a non-empty e-mail.
+    duplicates_only: bool,
+    /// Total accounts currently sharing a duplicate e-mail (unscoped only).
+    duplicate_email_count: i64,
     /// `(imported, skipped)` counts for a CSV import summary (#862),
     /// shown when `flash == "imported"`.
     import_summary: Option<(usize, usize)>,
@@ -98,6 +105,9 @@ impl UsersPage<'_> {
         if !self.q.is_empty() {
             out.push_str("&q=");
             out.push_str(&urlencoding::encode(&self.q));
+        }
+        if self.duplicates_only {
+            out.push_str("&duplicates=1");
         }
         if (self.sort, self.dir) != ("created", "desc") {
             out.push_str("&sort=");
@@ -184,8 +194,10 @@ struct UserEditPage<'a> {
     unscoped: bool,
     /// Empty means pending/not configured; otherwise the confirmation date.
     mfa_enrolled_at: String,
-    /// "" | "saved" | "mfa-reset" | "last-admin" | "bad-input" | "weak-password"
+    /// "" | "saved" | "mfa-reset" | "last-admin" | "bad-input"
+    /// | "weak-password" | "bad-email" | "email-exists"
     flash: &'static str,
+    conflict_user: Option<String>,
 }
 
 impl UserEditPage<'_> {
@@ -232,14 +244,93 @@ pub struct UsersQuery {
     pub sort: Option<String>,
     #[serde(default)]
     pub dir: Option<String>,
+    /// `1` filters the table to accounts sharing a duplicate e-mail.
+    #[serde(default)]
+    pub duplicates: Option<String>,
+    /// Optional owning username carried on `flash=email-exists`.
+    #[serde(default)]
+    pub conflict: Option<String>,
 }
 
 fn redirect_flash(flash: &str) -> Response {
     Redirect::to(&format!("/admin/users?flash={flash}")).into_response()
 }
 
+fn redirect_email_conflict(owner: Option<&str>) -> Response {
+    match owner {
+        Some(u) => Redirect::to(&format!(
+            "/admin/users?flash=email-exists&conflict={}",
+            urlencoding::encode(u)
+        ))
+        .into_response(),
+        None => redirect_flash("email-exists"),
+    }
+}
+
 fn redirect_edit_flash(username: &str, flash: &str) -> Response {
     Redirect::to(&format!("/admin/users/{username}/edit?flash={flash}")).into_response()
+}
+
+fn redirect_edit_email_conflict(username: &str, owner: Option<&str>) -> Response {
+    match owner {
+        Some(u) => Redirect::to(&format!(
+            "/admin/users/{username}/edit?flash=email-exists&conflict={}",
+            urlencoding::encode(u)
+        ))
+        .into_response(),
+        None => redirect_edit_flash(username, "email-exists"),
+    }
+}
+
+enum EmailCheck {
+    Ok(Option<String>),
+    Invalid,
+    Conflict(Option<String>),
+}
+
+/// Validate the e-mail typed in a form and check that no other account
+/// holds it. `current` is the account being edited (`None` on creation).
+///
+/// An e-mail that is the one the account ALREADY has is accepted without
+/// either check: accounts created before uniqueness existed may share an
+/// address (or hold one the validator would refuse), and saving an unrelated
+/// field (role, groups, department) must not be blocked by that. Only a NEW
+/// address has to be valid and free.
+async fn check_email_input(
+    pool: &crate::db::ConfigDb,
+    scope: &EditorScope,
+    raw: &str,
+    current: Option<&db::users::UserRow>,
+) -> Result<EmailCheck, Response> {
+    let Some(email) = db::users::normalize_email(raw) else {
+        return Ok(EmailCheck::Ok(None));
+    };
+    let stored = current
+        .and_then(|u| u.email.as_deref())
+        .and_then(db::users::normalize_email);
+    if stored.as_deref() == Some(email.as_str()) {
+        return Ok(EmailCheck::Ok(Some(email)));
+    }
+    let exclude_username = current.map(|u| u.username.as_str());
+    if !db::users::is_valid_email(&email) {
+        return Ok(EmailCheck::Invalid);
+    }
+    match db::users::find_by_email(pool, &email, exclude_username).await {
+        Ok(Some(owner)) => {
+            // The owner is named only to an Admin. The lookup returns the
+            // OLDEST owner over all accounts; a scoped Editor who got a
+            // name for some conflicts and none for others could tell that an
+            // address they see on a visible account is also held by an
+            // older account outside their scope.
+            let visible_owner = scope.unscoped.then_some(owner.username);
+            Ok(EmailCheck::Conflict(visible_owner))
+        }
+        Ok(None) => Ok(EmailCheck::Ok(Some(email))),
+        Err(e) => {
+            tracing::error!(error = ?e, "check email uniqueness failed");
+            Err((StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response())
+        }
+    }
 }
 
 /// Resolve a path username to its authoritative `users` row and apply the
@@ -286,7 +377,13 @@ async fn index(
     // Server-side pagination + search (#999): count first, clamp the
     // requested page into range, then fetch only that page's rows.
     let search = q.q.as_deref().unwrap_or("").trim().to_string();
-    let filter = scope.user_filter(&search);
+    // Admin-only, like the banner that links here: the duplicate test looks
+    // at EVERY account, so for a scoped Editor a visible row showing up under
+    // this filter would reveal that an account outside their scope holds the
+    // same address. For them the parameter is ignored.
+    let duplicates_only = scope.unscoped && q.duplicates.as_deref() == Some("1");
+    let mut filter = scope.user_filter(&search);
+    filter.duplicates_only = duplicates_only;
     let total = match db::users::count_filtered(pool, &filter).await {
         Ok(n) => n,
         Err(e) => {
@@ -338,12 +435,31 @@ async fn index(
         Some("bad-input") => "bad-input",
         Some("weak-password") => "weak-password",
         Some("exists") => "exists",
+        Some("bad-email") => "bad-email",
+        Some("email-exists") => "email-exists",
         Some("imported") => "imported",
         Some("scope-role") => "scope-role",
         Some("scope-groups") => "scope-groups",
         Some("group-required") => "group-required",
         Some("self-edit") => "self-edit",
         _ => "",
+    };
+    let conflict_user = (flash == "email-exists")
+        .then(|| q.conflict.as_deref().map(db::users::normalize_username))
+        .flatten()
+        // Query-string value: shown only to an Admin (see
+        // `check_email_input`), never as a name an Editor could be fed.
+        .filter(|u| scope.unscoped && db::users::is_valid_username(u));
+    let duplicate_email_count = if scope.unscoped {
+        match db::users::duplicate_email_count(pool).await {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::error!(error = ?e, "count duplicate email accounts failed");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+            }
+        }
+    } else {
+        0
     };
     let import_summary = (flash == "imported")
         .then(|| (q.n.unwrap_or(0), q.skipped.unwrap_or(0)));
@@ -370,6 +486,9 @@ async fn index(
         me: scope.actor().to_string(),
         unscoped: scope.unscoped,
         flash,
+        conflict_user,
+        duplicates_only,
+        duplicate_email_count,
         import_summary,
     };
     super::render(&page)
@@ -394,6 +513,10 @@ pub struct ExportQuery {
     pub scope: ExportScope,
     #[serde(default)]
     pub q: Option<String>,
+    /// `1` with `scope=filtered`: only accounts sharing an e-mail, the
+    /// same filter as the page's `?duplicates=1`.
+    #[serde(default)]
+    pub duplicates: Option<String>,
 }
 
 /// CSV export of the users table (#1056). **Admin-only**, like the CSV
@@ -421,10 +544,13 @@ async fn export_csv(
     };
     // `scope=filtered` with an empty term IS "all" — say so in the audit
     // row rather than recording a filter that filtered nothing.
-    let filtered = !search.is_empty();
+    let duplicates_only =
+        q.scope == ExportScope::Filtered && q.duplicates.as_deref() == Some("1");
+    let filtered = !search.is_empty() || duplicates_only;
     let filter = db::users::UserFilter {
         search: &search,
         visible_groups: None,
+        duplicates_only,
     };
     let users = match db::users::list_filtered(pool, &filter).await {
         Ok(u) => u,
@@ -439,6 +565,7 @@ async fn export_csv(
     let diff = serde_json::json!({
         "scope": if filtered { "filtered" } else { "all" },
         "q": search,
+        "duplicates": duplicates_only,
         "rows": users.len(),
     })
     .to_string();
@@ -594,40 +721,31 @@ async fn create(
         // creating Editor would immediately lose sight of the new account.
         return redirect_flash("group-required");
     }
+    let email = match check_email_input(pool, &scope, &form.email, None).await {
+        Ok(EmailCheck::Ok(email)) => email,
+        Ok(EmailCheck::Invalid) => return redirect_flash("bad-email"),
+        Ok(EmailCheck::Conflict(owner)) => return redirect_email_conflict(owner.as_deref()),
+        Err(response) => return response,
+    };
+    let profile = db::users::ProfileInput {
+        setor: Some(&form.setor),
+        email: email.as_deref(),
+        celular: Some(&form.celular),
+    };
     // New accounts get the "change your password?" prompt on first login.
-    match db::users::create(
+    match db::users::create_with_profile(
         pool,
         &username,
         &form.password,
         role,
         true,
         &groups,
+        profile,
         Some(scope.actor()),
     )
     .await
     {
-        Ok(()) => {
-            // Optional profile fields (#856): only touch them (and emit
-            // an audit row) when the operator actually filled one in.
-            if [&form.setor, &form.email, &form.celular]
-                .iter()
-                .any(|s| !s.trim().is_empty())
-            {
-                if let Err(e) = db::users::update_profile(
-                    pool,
-                    &username,
-                    Some(&form.setor),
-                    Some(&form.email),
-                    Some(&form.celular),
-                    Some(scope.actor()),
-                )
-                .await
-                {
-                    tracing::warn!(error = ?e, %username, "set profile on create failed");
-                }
-            }
-            redirect_flash("created")
-        }
+        Ok(()) => redirect_flash("created"),
         Err(e) => {
             tracing::warn!(error = ?e, %username, "create user failed");
             redirect_flash("exists")
@@ -638,6 +756,8 @@ async fn create(
 #[derive(Debug, Deserialize)]
 struct EditQuery {
     flash: Option<String>,
+    #[serde(default)]
+    conflict: Option<String>,
 }
 
 async fn edit(
@@ -662,11 +782,19 @@ async fn edit(
         Some("last-admin") => "last-admin",
         Some("bad-input") => "bad-input",
         Some("weak-password") => "weak-password",
+        Some("bad-email") => "bad-email",
+        Some("email-exists") => "email-exists",
         Some("scope-role") => "scope-role",
         Some("scope-groups") => "scope-groups",
         Some("self-edit") => "self-edit",
         _ => "",
     };
+    let conflict_user = (flash == "email-exists")
+        .then(|| q.conflict.as_deref().map(db::users::normalize_username))
+        .flatten()
+        // Query-string value: shown only to an Admin (see
+        // `check_email_input`), never as a name an Editor could be fed.
+        .filter(|u| scope.unscoped && db::users::is_valid_username(u));
     // MFA is a security control and remains Admin-only. Editors neither see
     // enrollment state nor receive the reset form.
     let mfa_enrolled_at = if scope.unscoped {
@@ -710,6 +838,7 @@ async fn edit(
         unscoped: scope.unscoped,
         mfa_enrolled_at,
         flash,
+        conflict_user,
     })
 }
 
@@ -765,11 +894,19 @@ async fn save_edit(
         return redirect_edit_flash(&username, "scope-groups");
     }
     let groups = scope.merge_preserving_out_of_scope(&current.groups, &requested_groups);
+    let email = match check_email_input(pool, &scope, &form.email, Some(&current)).await {
+        Ok(EmailCheck::Ok(email)) => email,
+        Ok(EmailCheck::Invalid) => return redirect_edit_flash(&username, "bad-email"),
+        Ok(EmailCheck::Conflict(owner)) => {
+            return redirect_edit_email_conflict(&username, owner.as_deref())
+        }
+        Err(response) => return response,
+    };
     let update = db::users::AccountUpdate {
         role,
         groups: &groups,
         setor: Some(&form.setor),
-        email: Some(&form.email),
+        email: email.as_deref(),
         celular: Some(&form.celular),
     };
     match db::users::update_account(pool, &username, update, Some(scope.actor())).await {
@@ -832,11 +969,17 @@ async fn set_profile(
         Ok(user) => user,
         Err(response) => return response,
     };
+    let email = match check_email_input(pool, &scope, &form.email, Some(&target)).await {
+        Ok(EmailCheck::Ok(email)) => email,
+        Ok(EmailCheck::Invalid) => return redirect_flash("bad-email"),
+        Ok(EmailCheck::Conflict(owner)) => return redirect_email_conflict(owner.as_deref()),
+        Err(response) => return response,
+    };
     match db::users::update_profile(
         pool,
         &target.username,
         Some(&form.setor),
-        Some(&form.email),
+        email.as_deref(),
         Some(&form.celular),
         Some(scope.actor()),
     )
@@ -1109,6 +1252,9 @@ impl CsvRow {
             (Some(e), _) => match e {
                 "bad-username" => "admin-users-import-status-bad-username",
                 "bad-password" => "admin-users-import-status-bad-password",
+                "bad-email" => "admin-users-import-status-bad-email",
+                "duplicate-email" => "admin-users-import-status-duplicate-email",
+                "email-exists" => "admin-users-import-status-email-exists",
                 _ => "admin-users-import-status-bad-role",
             },
             (None, true) => "admin-users-import-status-exists",
@@ -1191,6 +1337,8 @@ fn parse_csv_users(body: &str) -> Result<Vec<CsvRow>, &'static str> {
         // single field are separated by `;` — normalize to `,` so the
         // shared `parse_groups` splits them.
         let groups = db::users::parse_groups(&csv_unguard(&get(&f, i_groups)).replace(';', ","));
+        let email_field = get(&f, i_email);
+        let email = db::users::normalize_email(csv_unguard(&email_field)).unwrap_or_default();
 
         let error = if !db::users::is_valid_username(&username) {
             Some("bad-username")
@@ -1198,6 +1346,8 @@ fn parse_csv_users(body: &str) -> Result<Vec<CsvRow>, &'static str> {
             Some("bad-password")
         } else if !role_raw.is_empty() && Role::parse(&role_raw.to_lowercase()).is_none() {
             Some("bad-role")
+        } else if !email.is_empty() && !db::users::is_valid_email(&email) {
+            Some("bad-email")
         } else {
             None
         };
@@ -1209,7 +1359,7 @@ fn parse_csv_users(body: &str) -> Result<Vec<CsvRow>, &'static str> {
             password,
             groups,
             setor: csv_unguard(&get(&f, i_setor)).to_string(),
-            email: csv_unguard(&get(&f, i_email)).to_string(),
+            email,
             celular: csv_unguard(&get(&f, i_cel)).to_string(),
             error,
             exists: false,
@@ -1282,10 +1432,40 @@ async fn import(
         Ok(r) => r,
         Err(_) => return redirect_flash("bad-input"),
     };
-    // Flag already-existing usernames (skipped, never overwritten).
+    // Flag already-existing usernames and conflicting e-mails (skipped, never overwritten).
+    let existing_emails = match db::users::existing_emails(pool).await {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::error!(error = ?e, "load existing emails for CSV preview failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+        }
+    };
+    // An address is taken inside the file only by a row that WILL be
+    // imported — the same rule the confirm step applies, where an address is
+    // reserved after a successful insert. A row skipped for another reason
+    // (its username already exists) must not block a later valid row.
+    // The same goes for a username repeated in the file: the confirm step
+    // creates the first and the second fails as existing, so the preview
+    // shows the repeat as "exists — skipped" and does not let it take an
+    // address.
+    let mut seen_emails = std::collections::HashSet::new();
+    let mut seen_usernames = std::collections::HashSet::new();
     for r in &mut rows {
-        if r.error.is_none() && matches!(db::users::fetch(pool, &r.username).await, Ok(Some(_))) {
-            r.exists = true;
+        if r.error.is_none() {
+            if seen_usernames.contains(&r.username)
+                || matches!(db::users::fetch(pool, &r.username).await, Ok(Some(_)))
+            {
+                r.exists = true;
+            } else if !r.email.is_empty() && existing_emails.contains_key(&r.email) {
+                r.error = Some("email-exists");
+            } else if !r.email.is_empty() && seen_emails.contains(&r.email) {
+                r.error = Some("duplicate-email");
+            } else {
+                seen_usernames.insert(r.username.clone());
+                if !r.email.is_empty() {
+                    seen_emails.insert(r.email.clone());
+                }
+            }
         }
     }
     let importable = rows.iter().filter(|r| r.importable()).count();
@@ -1327,47 +1507,42 @@ async fn import_confirm(
         Ok(r) => r,
         Err(_) => return redirect_flash("bad-input"),
     };
+    let mut existing_emails = match db::users::existing_emails(pool).await {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::error!(error = ?e, "load existing emails for CSV confirm failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+        }
+    };
     let mut imported = 0usize;
     let mut skipped = 0usize;
     for r in &rows {
-        if r.error.is_some() {
+        if r.error.is_some()
+            || (!r.email.is_empty() && existing_emails.contains_key(&r.email))
+        {
             skipped += 1;
             continue;
         }
-        match db::users::create(
+        let profile = db::users::ProfileInput {
+            setor: Some(&r.setor),
+            email: (!r.email.is_empty()).then_some(r.email.as_str()),
+            celular: Some(&r.celular),
+        };
+        match db::users::create_with_profile(
             pool,
             &r.username,
             &r.password,
             r.role,
             true,
             &r.groups,
+            profile,
             Some(admin.actor()),
         )
         .await
         {
             Ok(()) => {
-                if !r.setor.is_empty() || !r.email.is_empty() || !r.celular.is_empty() {
-                    // #875: don't silently swallow a profile-write failure.
-                    // The user was created but the profile didn't take →
-                    // compensate by removing the half-created account and
-                    // counting the row as skipped, so create+profile is
-                    // effectively all-or-nothing. (A CSV row is never the
-                    // last admin, so the delete guard can't block this.)
-                    if let Err(e) = db::users::update_profile(
-                        pool,
-                        &r.username,
-                        Some(&r.setor),
-                        Some(&r.email),
-                        Some(&r.celular),
-                        Some(admin.actor()),
-                    )
-                    .await
-                    {
-                        tracing::warn!(user = %r.username, error = ?e, "csv import: profile write failed; rolling back the user");
-                        let _ = db::users::delete(pool, &r.username, Some(admin.actor())).await;
-                        skipped += 1;
-                        continue;
-                    }
+                if !r.email.is_empty() {
+                    existing_emails.insert(r.email.clone(), r.username.clone());
                 }
                 imported += 1;
             }

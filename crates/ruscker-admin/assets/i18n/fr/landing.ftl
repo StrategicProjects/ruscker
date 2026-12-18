@@ -204,6 +204,7 @@ admin-users-flash-weak-password = Mot de passe faible — la politique exige au 
 admin-users-generate-password = Générer un mot de passe aléatoire
 admin-users-flash-exists = Un utilisateur portant ce nom existe déjà.
 admin-users-flash-bad-email = Adresse e-mail invalide.
+admin-users-flash-stale = Ce compte a été modifié par quelqu’un d’autre pendant que vous le modifiiez. Rien n’a été enregistré : rouvrez-le et refaites la modification.
 admin-users-flash-email-exists = Un utilisateur avec cet e-mail existe déjà.
 admin-users-duplicates-warning = Comptes avec e-mail en double détectés :
 admin-users-duplicates-show = Voir les doublons

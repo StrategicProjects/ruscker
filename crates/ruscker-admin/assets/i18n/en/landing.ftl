@@ -204,6 +204,7 @@ admin-users-flash-weak-password = Weak password — the policy requires at least
 admin-users-generate-password = Generate random password
 admin-users-flash-exists = A user with that name already exists.
 admin-users-flash-bad-email = Invalid e-mail address.
+admin-users-flash-stale = This account was changed by someone else while you were editing it. Nothing was saved — open it again and repeat the change.
 admin-users-flash-email-exists = A user with that e-mail already exists.
 admin-users-duplicates-warning = Accounts with duplicate e-mails detected:
 admin-users-duplicates-show = Show duplicates

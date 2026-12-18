@@ -204,6 +204,7 @@ admin-users-flash-weak-password = Contraseña débil — la política exige mín
 admin-users-generate-password = Generar contraseña aleatoria
 admin-users-flash-exists = Ya existe un usuario con ese nombre.
 admin-users-flash-bad-email = Correo electrónico inválido.
+admin-users-flash-stale = Esta cuenta fue modificada por otra persona mientras la editaba. No se guardó nada: ábrala de nuevo y repita el cambio.
 admin-users-flash-email-exists = Ya existe un usuario registrado con este correo.
 admin-users-duplicates-warning = Cuentas con correo duplicado detectadas:
 admin-users-duplicates-show = Ver duplicados

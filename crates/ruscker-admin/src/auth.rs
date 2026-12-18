@@ -282,6 +282,27 @@ pub trait AdminSessionStore: Send + Sync + std::fmt::Debug {
         let _ = epoch;
         self.revoke_by_actor(actor).await;
     }
+
+    /// [`Self::revoke_before_epoch`] for the account `account_id` only:
+    /// the name may pass to another account between the read that found
+    /// `epoch` and this cleanup, and that account's sessions (any epoch) are
+    /// not this one's to remove. Sessions stored without an account id
+    /// (issued by an older version) are treated as this account's.
+    async fn revoke_account_before_epoch(&self, actor: &str, account_id: &str, epoch: i64) {
+        let _ = account_id;
+        self.revoke_before_epoch(actor, epoch).await;
+    }
+
+    /// Cleanup after the account `account_id` (which had the username
+    /// `actor`) was deleted: drop ITS sessions and leave alone those of a
+    /// new account created under the same name, which may already have
+    /// signed in. Sessions stored without an account id (issued by an older
+    /// version) go too: they cannot be told apart from the deleted
+    /// account's.
+    async fn revoke_account(&self, actor: &str, account_id: &str) {
+        let _ = account_id;
+        self.revoke_by_actor(actor).await;
+    }
 }
 
 /// Single-node admin session store. The default; replaced by
@@ -374,6 +395,21 @@ impl AdminSessionStore for InMemoryAdminSessionStore {
     async fn revoke_before_epoch(&self, actor: &str, epoch: i64) {
         self.sessions
             .retain(|_, e| e.actor.as_deref() != Some(actor) || e.epoch >= epoch);
+    }
+
+    async fn revoke_account_before_epoch(&self, actor: &str, account_id: &str, epoch: i64) {
+        self.sessions.retain(|_, e| {
+            e.actor.as_deref() != Some(actor)
+                || e.epoch >= epoch
+                || e.account_id.as_deref().is_some_and(|id| id != account_id)
+        });
+    }
+
+    async fn revoke_account(&self, actor: &str, account_id: &str) {
+        self.sessions.retain(|_, e| {
+            e.actor.as_deref() != Some(actor)
+                || e.account_id.as_deref().is_some_and(|id| id != account_id)
+        });
     }
 }
 
@@ -1184,14 +1220,24 @@ pub async fn confirm_session(state: &crate::AppState, id: &str) -> Option<Sessio
 /// the change committed), or all of them once the account is gone or
 /// cannot be read. Never what decides whether a session works — that is
 /// [`confirm_session`].
-pub async fn end_obsolete_sessions(state: &crate::AppState, username: &str) {
+///
+/// `account_id` is the id of the account the change was made to. The name
+/// may already belong to ANOTHER account (deleted and created again while
+/// this ran): then only the old account's sessions are reclaimed, never the
+/// ones the new account has just opened.
+pub async fn end_obsolete_sessions(state: &crate::AppState, username: &str, account_id: &str) {
     let current = match state.db.as_ref() {
         Some(db) => crate::db::users::account_ref(db, username).await.ok().flatten(),
         None => None,
     };
     match current {
-        Some((_, _, epoch)) => state.admin_sessions.revoke_before_epoch(username, epoch).await,
-        None => state.admin_sessions.revoke_by_actor(username).await,
+        Some((id, _, epoch)) if id == account_id => {
+            state
+                .admin_sessions
+                .revoke_account_before_epoch(username, account_id, epoch)
+                .await
+        }
+        _ => state.admin_sessions.revoke_account(username, account_id).await,
     }
 }
 
@@ -1267,6 +1313,11 @@ fn forbidden() -> Response {
 pub struct RequireEditor {
     pub role: Role,
     pub actor: Option<String>,
+    /// The immutable id of the account the session was confirmed against
+    /// (`None` for the break-glass token). [`crate::scope::EditorScope`]
+    /// reads the Editor's groups by name and needs this to know the row it
+    /// finds is still that account.
+    pub account_id: Option<String>,
 }
 
 impl RequireEditor {
@@ -1287,6 +1338,7 @@ impl FromRequestParts<crate::AppState> for RequireEditor {
             Ok(RequireEditor {
                 role: session.role,
                 actor: session.actor,
+                account_id: session.account_id,
             })
         } else {
             Err(forbidden())
@@ -1451,6 +1503,35 @@ mod tests {
         assert!(s.validate(&new).await.is_some(), "the new generation stays");
         assert!(s.validate(&bob).await.is_some());
         assert!(s.validate(&token).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn cleanup_after_a_delete_spares_the_new_account_of_the_same_name() {
+        // "alice" (id a-old) is deleted; before the cleanup runs, the name is
+        // created again (id a-new) and that person signs in. The cleanup
+        // takes the old account's sessions — and one stored without an id —
+        // and leaves the new account's.
+        let s = InMemoryAdminSessionStore::default_policy();
+        let old = s.create_at_epoch(Role::Editor, Some("alice".into()), 4, Some("a-old".into())).await;
+        let legacy = s.create_at_epoch(Role::Editor, Some("alice".into()), 4, None).await;
+        let new = s.create_at_epoch(Role::Viewer, Some("alice".into()), 0, Some("a-new".into())).await;
+        let bob = s.create_at_epoch(Role::Editor, Some("bob".into()), 0, Some("a-old".into())).await;
+
+        // The generation cleanup of the OLD account (it was at 5) must not
+        // take the new account's session either, whatever its epoch.
+        s.revoke_account_before_epoch("alice", "a-old", 5).await;
+        assert!(s.validate(&old).await.is_none(), "the old account's earlier generation");
+        assert!(s.validate(&legacy).await.is_none(), "a session without an id");
+        assert!(s.validate(&new).await.is_some(), "the new account stays signed in");
+
+        let old = s.create_at_epoch(Role::Editor, Some("alice".into()), 4, Some("a-old".into())).await;
+        let legacy = s.create_at_epoch(Role::Editor, Some("alice".into()), 4, None).await;
+        s.revoke_account("alice", "a-old").await;
+
+        assert!(s.validate(&old).await.is_none(), "the deleted account's session");
+        assert!(s.validate(&legacy).await.is_none(), "a session without an id");
+        assert!(s.validate(&new).await.is_some(), "the new account stays signed in");
+        assert!(s.validate(&bob).await.is_some(), "another name is untouched");
     }
 
     #[tokio::test]

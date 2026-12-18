@@ -1056,7 +1056,10 @@ async fn password_submit(
     // stays signed in.
     // Only the sessions of earlier generations: one already issued under
     // the new password elsewhere stays.
-    state.admin_sessions.revoke_before_epoch(&actor, epoch).await;
+    state
+        .admin_sessions
+        .revoke_account_before_epoch(&actor, &verified.id, epoch)
+        .await;
     // The new session: the role and generation the change itself returned,
     // for the account it verified. A change landing after it moves the
     // generation again and refuses this session too.

@@ -408,6 +408,7 @@ async fn index(
         RequireEditor {
             role: session.role,
             actor: session.actor,
+            account_id: session.account_id,
         },
         state.db.as_ref(),
     )

@@ -350,17 +350,29 @@ async fn check_email_input(
 /// account is no longer that row (moved to another team, promoted, or
 /// replaced by a new account of the same name) — see
 /// [`db::users::AccountSnapshot`].
+///
+/// `shown_account_id` is the id of the account the submitting page showed,
+/// when the form sent one: the name may have passed to another account while
+/// the page sat open, and a change confirmed for one person must not land on
+/// another. Checked AFTER the scope, so an account outside it is still a
+/// plain 404. `None` (the GET of the edit page, a script) skips it.
 async fn scoped_target(
     pool: &crate::db::ConfigDb,
     scope: &EditorScope,
     raw_username: &str,
+    shown_account_id: Option<&str>,
 ) -> Result<(db::users::UserRow, db::users::AccountSnapshot), Response> {
     let username = db::users::normalize_username(raw_username);
     if !db::users::is_valid_username(&username) {
         return Err(StatusCode::NOT_FOUND.into_response());
     }
     match db::users::fetch_with_snapshot(pool, &username).await {
-        Ok(Some((user, snapshot))) if scope.may_touch_user(&user) => Ok((user, snapshot)),
+        Ok(Some((user, snapshot))) if scope.may_touch_user(&user) => {
+            if shown_account_id.is_some_and(|shown| !shown.is_empty() && shown != user.id) {
+                return Err(redirect_flash("stale"));
+            }
+            Ok((user, snapshot))
+        }
         Ok(Some(_)) | Ok(None) => Err(StatusCode::NOT_FOUND.into_response()),
         Err(e) => {
             tracing::error!(error = ?e, %username, "fetch scoped user target failed");
@@ -794,7 +806,7 @@ async fn edit(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let user = match scoped_target(pool, &scope, &username).await {
+    let user = match scoped_target(pool, &scope, &username, None).await {
         Ok((user, _)) => user,
         Err(response) => return response,
     };
@@ -867,6 +879,9 @@ async fn edit(
 
 #[derive(Debug, Deserialize)]
 struct EditForm {
+    /// Id of the account the page showed (see [`ShownAccountForm`]).
+    #[serde(default)]
+    account_id: Option<String>,
     /// The person's full name; blank clears it, absent leaves it alone.
     #[serde(default)]
     full_name: Option<String>,
@@ -891,7 +906,8 @@ async fn save_edit(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let (current, snapshot) = match scoped_target(pool, &scope, &username).await {
+    let (current, snapshot) =
+        match scoped_target(pool, &scope, &username, form.account_id.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -949,7 +965,7 @@ async fn save_edit(
         Ok(()) => {
             if current.role != role {
                 // Role changes take effect immediately, including self-demotion.
-                crate::auth::end_obsolete_sessions(&state, &username).await;
+                crate::auth::end_obsolete_sessions(&state, &username, &current.id).await;
             }
             // Group edits must reach the proxy's access checks and
             // identity headers now, not at cache expiry (#1001).
@@ -971,6 +987,9 @@ async fn save_edit(
 
 #[derive(Debug, Deserialize)]
 pub struct ProfileForm {
+    /// Id of the account the page showed (see [`ShownAccountForm`]).
+    #[serde(default)]
+    account_id: Option<String>,
     #[serde(default)]
     pub setor: String,
     #[serde(default)]
@@ -988,7 +1007,8 @@ async fn set_profile(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+    let (target, snapshot) =
+        match scoped_target(pool, &scope, &username, form.account_id.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -1028,6 +1048,9 @@ async fn set_profile(
 
 #[derive(Debug, Deserialize)]
 pub struct GroupsForm {
+    /// Id of the account the page showed (see [`ShownAccountForm`]).
+    #[serde(default)]
+    account_id: Option<String>,
     /// Comma-separated group names; canonicalized in `db::users`.
     #[serde(default)]
     pub groups: String,
@@ -1042,7 +1065,8 @@ async fn set_groups(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+    let (target, snapshot) =
+        match scoped_target(pool, &scope, &username, form.account_id.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -1080,6 +1104,9 @@ async fn set_groups(
 
 #[derive(Debug, Deserialize)]
 pub struct RoleForm {
+    /// Id of the account the page showed (see [`ShownAccountForm`]).
+    #[serde(default)]
+    account_id: Option<String>,
     #[serde(default)]
     pub role: String,
 }
@@ -1093,7 +1120,8 @@ async fn set_role(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+    let (target, snapshot) =
+        match scoped_target(pool, &scope, &username, form.account_id.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -1122,7 +1150,7 @@ async fn set_role(
             // Kick the user's live sessions so the new role takes effect
             // now, not after the cookie expires (#544) — a demotion must
             // drop elevated access immediately.
-            crate::auth::end_obsolete_sessions(&state, &target.username).await;
+            crate::auth::end_obsolete_sessions(&state, &target.username, &target.id).await;
             // The change moved the account's generation: drop this node's
             // cached copy so its sessions are refused now, not in 2 s.
             state.invalidate_identity_cache();
@@ -1141,6 +1169,9 @@ async fn set_role(
 
 #[derive(Debug, Deserialize)]
 pub struct ResetForm {
+    /// Id of the account the page showed (see [`ShownAccountForm`]).
+    #[serde(default)]
+    account_id: Option<String>,
     #[serde(default)]
     pub password: String,
 }
@@ -1154,7 +1185,8 @@ async fn reset_password(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+    let (target, snapshot) =
+        match scoped_target(pool, &scope, &username, form.account_id.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -1180,7 +1212,7 @@ async fn reset_password(
             // known: a reset is often the answer to a stolen password.
             super::forget_known_sign_ins(&state, &target.username).await;
             // A password reset must invalidate existing sessions (#544).
-            crate::auth::end_obsolete_sessions(&state, &target.username).await;
+            crate::auth::end_obsolete_sessions(&state, &target.username, &target.id).await;
             // The change moved the account's generation: drop this node's
             // cached copy so its sessions are refused now, not in 2 s.
             state.invalidate_identity_cache();
@@ -1199,11 +1231,34 @@ async fn reset_password(
 
 /// MFA reset changes a security control, not ordinary team membership, so it
 /// deliberately remains Admin/break-glass only even for an in-scope user.
+/// What the delete and MFA-reset forms send besides the path: the id of the
+/// account the page SHOWED. The handler's own snapshot only covers the
+/// moment between its read and its write; this covers the time the page sat
+/// open — the name may belong to another account by the time the Admin
+/// confirms. Optional, so a request without it (a script) still works as
+/// before.
+#[derive(Debug, Deserialize, Default)]
+struct ShownAccountForm {
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+impl ShownAccountForm {
+    fn is_other_than(&self, user: &db::users::UserRow) -> bool {
+        self.account_id
+            .as_deref()
+            .is_some_and(|shown| !shown.is_empty() && shown != user.id)
+    }
+}
+
 async fn reset_mfa(
     admin: RequireAdmin,
     State(state): State<AppState>,
     Path(username): Path<String>,
+    form: Result<Form<ShownAccountForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
+    // A request without a form body (a script, an older page) is accepted.
+    let form = form.map(|Form(f)| f).unwrap_or_default();
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
@@ -1211,16 +1266,20 @@ async fn reset_mfa(
     if !db::users::is_valid_username(&username) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    match db::users::fetch(pool, &username).await {
-        Ok(Some(_)) => {}
+    // Admin-only, so there is no scope to decide; the snapshot is for the
+    // name being reused: the reset must hit the account that was read.
+    let snapshot = match db::users::fetch_with_snapshot(pool, &username).await {
+        Ok(Some((user, _))) if form.is_other_than(&user) => return redirect_flash("stale"),
+        Ok(Some((_, snapshot))) => snapshot,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
             tracing::error!(error = ?e, %username, "fetch user before MFA reset failed");
             return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
         }
-    }
-    match db::mfa::reset(pool, &username, admin.actor()).await {
+    };
+    match db::mfa::reset_checked(pool, &username, admin.actor(), &snapshot).await {
         Ok(()) => redirect_edit_flash(&username, "mfa-reset"),
+        Err(e) if db::users::is_account_changed(&e) => redirect_flash("stale"),
         Err(e) => {
             tracing::warn!(error = ?e, %username, "reset user MFA failed");
             redirect_edit_flash(&username, "bad-input")
@@ -1235,7 +1294,10 @@ async fn delete(
     admin: RequireAdmin,
     State(state): State<AppState>,
     Path(username): Path<String>,
+    form: Result<Form<ShownAccountForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
+    // A request without a form body (a script, an older page) is accepted.
+    let form = form.map(|Form(f)| f).unwrap_or_default();
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
@@ -1243,31 +1305,44 @@ async fn delete(
     if !db::users::is_valid_username(&username) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    match db::users::fetch(pool, &username).await {
-        Ok(Some(_)) => {}
+    // The snapshot ties the delete to the account that was read: a name
+    // deleted by someone else and created again must not lose the new
+    // account to this request.
+    let (target, snapshot) = match db::users::fetch_with_snapshot(pool, &username).await {
+        Ok(Some(found)) => found,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
             tracing::error!(error = ?e, %username, "fetch user before delete failed");
             return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
         }
+    };
+    if form.is_other_than(&target) {
+        return redirect_flash("stale");
     }
     // Last-admin guard: deleting the only admin would lock everyone out.
     if would_strip_last_admin(pool, &username, None).await {
         return redirect_flash("last-admin");
     }
-    match db::users::delete(pool, &username, Some(admin.actor())).await {
+    match db::users::delete_checked(pool, &username, Some(admin.actor()), &snapshot).await {
         Ok(()) => {
-            // A deleted user must lose access now, not at session expiry (#544).
-            crate::auth::end_obsolete_sessions(&state, &username).await;
+            // A deleted user must lose access now, not at session expiry
+            // (#544) — the sessions of THAT account, by its id.
+            crate::auth::end_obsolete_sessions(&state, &username, &target.id).await;
             // The username can be reused: the next person must not
             // inherit where this one was known to the sign-in throttle.
+            // (If the name was already taken again, this only makes the
+            // throttle stricter for the new account for a while.)
             super::forget_known_sign_ins(&state, &username).await;
             state.invalidate_identity_cache();
             redirect_flash("deleted")
         }
         Err(e) => {
             tracing::warn!(error = ?e, %username, "delete user failed");
-            redirect_flash("bad-input")
+            if db::users::is_account_changed(&e) {
+                redirect_flash("stale")
+            } else {
+                redirect_flash("bad-input")
+            }
         }
     }
 }

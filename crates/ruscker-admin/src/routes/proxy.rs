@@ -524,13 +524,28 @@ async fn forward(
                 || !identity_claims.is_empty() =>
         {
             let cached = resolve_identity(&state, username).await;
-            Some(Identity {
-                username: username.clone(),
-                groups: cached.groups.clone(),
-                email: cached.email.clone(),
-                setor: cached.setor.clone(),
-                group_roles: cached.group_roles.clone(),
-            })
+            // The attributes are read by NAME; they count only when they
+            // belong to the account this session was confirmed against. A
+            // name deleted and created again in between gives this request
+            // nothing of the new account: no groups, no claims (fail closed).
+            let session_account = session.0.as_ref().and_then(|s| s.account_id.as_deref());
+            if session_account.is_some() && session_account == cached.account_id.as_deref() {
+                Some(Identity {
+                    username: username.clone(),
+                    groups: cached.groups.clone(),
+                    email: cached.email.clone(),
+                    setor: cached.setor.clone(),
+                    group_roles: cached.group_roles.clone(),
+                })
+            } else {
+                Some(Identity {
+                    username: username.clone(),
+                    groups: Arc::default(),
+                    email: None,
+                    setor: None,
+                    group_roles: Arc::default(),
+                })
+            }
         }
         _ => None,
     };

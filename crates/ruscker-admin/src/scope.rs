@@ -51,7 +51,21 @@ impl EditorScope {
 
         let groups = match (db, editor.actor.as_deref()) {
             (Some(db), Some(username)) => match db::users::fetch(db, username).await {
-                Ok(Some(row)) => row.groups,
+                // The groups must come from the account the session was
+                // confirmed against. A name can be deleted and created again
+                // between that confirmation and this read; the new account's
+                // groups are not this session's. No id, or another id: empty
+                // scope (fail closed).
+                Ok(Some(row)) if editor.account_id.as_deref() == Some(row.id.as_str()) => {
+                    row.groups
+                }
+                Ok(Some(_)) => {
+                    tracing::warn!(
+                        actor = username,
+                        "editor-scope lookup found another account under this name; using empty scope"
+                    );
+                    Vec::new()
+                }
                 Ok(None) => Vec::new(),
                 Err(error) => {
                     tracing::warn!(
@@ -253,6 +267,7 @@ mod tests {
         RequireEditor {
             role: Role::Editor,
             actor: actor.map(str::to_string),
+            account_id: None,
         }
     }
 
@@ -262,6 +277,7 @@ mod tests {
             RequireEditor {
                 role: Role::Admin,
                 actor: Some("admin".into()),
+                account_id: None,
             },
             None,
         )
@@ -270,6 +286,7 @@ mod tests {
             RequireEditor {
                 role: Role::Admin,
                 actor: None,
+                account_id: None,
             },
             None,
         )
@@ -412,16 +429,29 @@ mod tests {
         .unwrap();
         let db = ConfigDb::Sqlite(pool.clone());
 
-        let first = EditorScope::from_editor(editor_guard(Some("editor")), Some(&db)).await;
+        let session_of = |id: &str| RequireEditor {
+            account_id: Some(id.to_string()),
+            ..editor_guard(Some("editor"))
+        };
+        let first = EditorScope::from_editor(session_of("editor-id"), Some(&db)).await;
         sqlx::query("UPDATE users SET groups = ? WHERE username = ?")
             .bind("red")
             .bind("editor")
             .execute(&pool)
             .await
             .unwrap();
-        let second = EditorScope::from_editor(editor_guard(Some("editor")), Some(&db)).await;
+        let second = EditorScope::from_editor(session_of("editor-id"), Some(&db)).await;
 
         assert_eq!(first.groups, vec!["blue"]);
         assert_eq!(second.groups, vec!["red"]);
+
+        // A session of ANOTHER account that had this name (deleted, and the
+        // name created again), or one that carries no account id, gets no
+        // groups from the row it finds.
+        let replaced = EditorScope::from_editor(session_of("older-id"), Some(&db)).await;
+        assert!(!replaced.unscoped);
+        assert!(replaced.groups.is_empty());
+        let no_id = EditorScope::from_editor(editor_guard(Some("editor")), Some(&db)).await;
+        assert!(no_id.groups.is_empty());
     }
 }

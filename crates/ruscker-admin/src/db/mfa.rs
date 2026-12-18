@@ -212,6 +212,16 @@ pub async fn confirm_with_recovery_codes(
         }
         ConfigDb::Postgres(pool) => {
             let mut tx = pool.begin().await.context("begin MFA confirm")?;
+            // Lock ORDER: the account row before its factor and recovery
+            // rows. The recovery-code inserts below take a key-share lock on
+            // `users` through the foreign key; a concurrent delete holds
+            // that row and waits for the factor this transaction updated.
+            // Asking for the parent first makes the two queue up.
+            sqlx::query("SELECT 1 FROM users WHERE username = $1 FOR KEY SHARE")
+                .bind(&username)
+                .fetch_optional(&mut *tx)
+                .await
+                .context("lock account before MFA confirm")?;
             let result = sqlx::query(
                 "UPDATE user_mfa
                     SET confirmed_at = $1, updated_at = $2
@@ -557,6 +567,16 @@ pub async fn regenerate_recovery_codes_guarded(
         }
         ConfigDb::Postgres(pool) => {
             let mut tx = pool.begin().await.context("begin recovery regeneration")?;
+            // Lock ORDER: the account row before the factor row, as a
+            // password reset takes them (it updates `users`, then
+            // `user_mfa`). Taking the factor first and the account later
+            // let the two wait for each other until Postgres aborted one.
+            // FOR SHARE: this transaction only reads the account.
+            sqlx::query("SELECT 1 FROM users WHERE username = $1 FOR SHARE")
+                .bind(&username)
+                .fetch_optional(&mut *tx)
+                .await
+                .context("lock account before regeneration")?;
             let current: Option<(Option<DateTime<Utc>>, DateTime<Utc>)> = sqlx::query_as(
                 "SELECT confirmed_at, updated_at FROM user_mfa WHERE username = $1 FOR UPDATE",
             )
@@ -808,12 +828,36 @@ pub async fn record_used_step(db: &ConfigDb, username: &str, step: i64) -> Resul
 /// Delete the factor and every recovery code, then audit `mfa.reset` in the
 /// same transaction. This is shared by the admin UI and later MFA slices.
 pub async fn reset(db: &ConfigDb, username: &str, actor: &str) -> Result<()> {
+    reset_inner(db, username, actor, None).await
+}
+
+/// [`reset`], applied only while the account still equals `snapshot`
+/// (`users::AccountChanged` otherwise) — never the factor of another account
+/// created under the same name after the Admin opened the page. The claim
+/// locks the account row first, the same order as a password reset
+/// (`users` before `user_mfa`).
+pub async fn reset_checked(
+    db: &ConfigDb,
+    username: &str,
+    actor: &str,
+    snapshot: &crate::db::users::AccountSnapshot,
+) -> Result<()> {
+    reset_inner(db, username, actor, Some(snapshot)).await
+}
+
+async fn reset_inner(
+    db: &ConfigDb,
+    username: &str,
+    actor: &str,
+    snapshot: Option<&crate::db::users::AccountSnapshot>,
+) -> Result<()> {
     let username = crate::db::users::normalize_username(username);
     let target = format!("user:{username}");
     let now = Utc::now();
     match db {
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin MFA reset")?;
+            crate::db::users::claim_sqlite(&mut tx, &username, snapshot).await?;
             crate::db::mfa_grants::delete_all_sqlite(&mut tx, &username).await?;
             sqlx::query("DELETE FROM user_mfa_recovery WHERE username = ?")
                 .bind(&username)
@@ -839,6 +883,7 @@ pub async fn reset(db: &ConfigDb, username: &str, actor: &str) -> Result<()> {
         }
         ConfigDb::Postgres(pool) => {
             let mut tx = pool.begin().await.context("begin MFA reset")?;
+            crate::db::users::claim_pg(&mut tx, &username, snapshot).await?;
             crate::db::mfa_grants::delete_all_postgres(&mut tx, &username).await?;
             sqlx::query("DELETE FROM user_mfa_recovery WHERE username = $1")
                 .bind(&username)

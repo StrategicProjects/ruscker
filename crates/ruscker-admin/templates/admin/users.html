@@ -295,6 +295,7 @@
           {% if unscoped %}
             <form method="post" action="{{ base }}/admin/users/{{ u.username }}/delete" style="display:inline"
                   data-confirm="{{ self.t("admin-users-confirm-delete") }}">
+              <input type="hidden" name="account_id" value="{{ u.id }}">
               <button type="submit" class="dash-action dash-action--danger" title="{{ self.t("admin-users-delete") }}"><i class="ti ti-trash"></i></button>
             </form>
           {% endif %}

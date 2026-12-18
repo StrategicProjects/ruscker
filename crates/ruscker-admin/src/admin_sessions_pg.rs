@@ -546,6 +546,85 @@ impl AdminSessionStore for PostgresAdminSessionStore {
             None => true,
         });
     }
+
+    async fn revoke_account_before_epoch(&self, actor: &str, account_id: &str, epoch: i64) {
+        // `revoke_before_epoch`, for one account: a new account under the
+        // same name keeps its sessions.
+        let mut done = false;
+        for attempt in 1..=REVOKE_ATTEMPTS {
+            match sqlx::query(
+                "DELETE FROM admin_sessions
+                  WHERE actor = $1 AND auth_epoch < $2
+                    AND (account_id IS NULL OR account_id = $3)",
+            )
+            .bind(actor)
+            .bind(epoch)
+            .bind(account_id)
+            .execute(&self.pool)
+            .await
+            {
+                Ok(_) => {
+                    done = true;
+                    break;
+                }
+                Err(e) => {
+                    warn!(error = ?e, attempt, "admin session cleanup DELETE failed");
+                    if attempt < REVOKE_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(100 * u64::from(attempt))).await;
+                    }
+                }
+            }
+        }
+        if !done {
+            warn!("admin sessions of an account were not deleted; its generation already ended them");
+        }
+        self.cache.retain(|_, e| match e.info.as_ref() {
+            Some(i) => {
+                i.actor.as_deref() != Some(actor)
+                    || i.epoch >= epoch
+                    || i.account_id.as_deref().is_some_and(|id| id != account_id)
+            }
+            None => true,
+        });
+    }
+
+    async fn revoke_account(&self, actor: &str, account_id: &str) {
+        // Cleanup only (see `revoke_by_actor`): the deleted account's rows,
+        // sparing a new account of the same name.
+        let mut done = false;
+        for attempt in 1..=REVOKE_ATTEMPTS {
+            match sqlx::query(
+                "DELETE FROM admin_sessions
+                  WHERE actor = $1 AND (account_id IS NULL OR account_id = $2)",
+            )
+            .bind(actor)
+            .bind(account_id)
+            .execute(&self.pool)
+            .await
+            {
+                Ok(_) => {
+                    done = true;
+                    break;
+                }
+                Err(e) => {
+                    warn!(error = ?e, attempt, "admin session cleanup DELETE failed");
+                    if attempt < REVOKE_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(100 * u64::from(attempt))).await;
+                    }
+                }
+            }
+        }
+        if !done {
+            warn!("admin sessions of a deleted account were not removed; they no longer confirm");
+        }
+        self.cache.retain(|_, e| match e.info.as_ref() {
+            Some(i) => {
+                i.actor.as_deref() != Some(actor)
+                    || i.account_id.as_deref().is_some_and(|id| id != account_id)
+            }
+            None => true,
+        });
+    }
 }
 
 /// The session lifetime as a chrono duration (for issued = expiry − ttl).
@@ -698,6 +777,41 @@ mod postgres_it {
             .await
             .unwrap();
         assert_eq!(rows, vec![(new.clone(),)], "only the new row is left");
+    }
+
+    #[tokio::test]
+    async fn cleanup_after_a_delete_spares_the_new_account_of_the_same_name() {
+        // In the shared store too: cleanup for the account that was deleted
+        // leaves the sessions of a new account created under its name.
+        let _guard = crate::db::pg_test_lock().lock().await;
+        let store = PostgresAdminSessionStore::connect_with(
+            &pg_url(),
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
+        reset_rows(&store.pool).await;
+        let old = store.create_at_epoch(Role::Editor, Some("alice".into()), 4, Some("a-old".into())).await;
+        let new = store.create_at_epoch(Role::Viewer, Some("alice".into()), 0, Some("a-new".into())).await;
+        let bob = store.create_at_epoch(Role::Editor, Some("bob".into()), 0, Some("a-old".into())).await;
+
+        store.revoke_account_before_epoch("alice", "a-old", 5).await;
+        assert!(store.validate(&old).await.is_none(), "the old account's earlier generation");
+        assert!(store.validate(&new).await.is_some(), "the new account stays signed in");
+
+        let old = store.create_at_epoch(Role::Editor, Some("alice".into()), 4, Some("a-old".into())).await;
+        store.revoke_account("alice", "a-old").await;
+
+        assert!(store.validate(&old).await.is_none(), "the deleted account's session");
+        assert!(store.validate(&new).await.is_some(), "the new account stays signed in");
+        assert!(store.validate(&bob).await.is_some(), "another name is untouched");
+        // What the TABLE holds, not this node's cache.
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT sid FROM admin_sessions WHERE actor = 'alice'")
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, vec![(new.clone(),)], "only the new account's row is left");
     }
 
     #[tokio::test]

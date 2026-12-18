@@ -414,11 +414,15 @@ async fn index(
     //  - an anonymous visitor sees only the open specs.
     let is_admin = session.as_ref().map(|s| s.role == Role::Admin).unwrap_or(false);
     let username = session.as_ref().and_then(|s| s.actor.clone());
+    // Groups read by name count only for the account the session was
+    // confirmed against (a name can be deleted and created again).
+    let session_account = session.as_ref().and_then(|s| s.account_id.clone());
     let groups: Vec<String> = match (username.as_deref(), state.db.as_ref()) {
         (Some(user), Some(db)) => crate::db::users::fetch(db, user)
             .await
             .ok()
             .flatten()
+            .filter(|row| session_account.as_deref() == Some(row.id.as_str()))
             .map(|row| row.groups)
             .unwrap_or_default(),
         _ => Vec::new(),

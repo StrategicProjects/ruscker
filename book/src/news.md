@@ -9,6 +9,34 @@ the [GitHub releases page](https://github.com/StrategicProjects/ruscker/releases
 
 ---
 
+## v0.2.63 — 2026-12-18
+
+- **One e-mail per account.** Creating or editing a user, and the CSV
+  import, refuse an e-mail another account already has (compared without
+  regard to case or surrounding spaces) and one that is not a valid
+  address. Accounts that already share an e-mail keep working and can
+  still be edited; **Users** shows a notice with their number and a
+  filter that lists them, also in the CSV export. Contributed by Hugo
+  Medeiros.
+- **A change lands on the account you were looking at.** The user forms
+  (edit, password, delete, two-step reset) and the group pages now
+  refuse to save when the account changed underneath — it was moved to
+  another team, promoted, or deleted and created again under the same
+  name — and say so, instead of applying the change to what is there
+  now.
+- **Sign-in sessions follow the account, not the name.** An Editor's
+  team scope, the groups a hosted app receives and the session cleanup
+  after a change are tied to the account's id, so an account created
+  with the name of a deleted one inherits nothing from it and loses
+  nothing to it.
+- The last-administrator protection reads the role regardless of letter
+  case.
+- With a shared Postgres database, two-step setup and recovery-code
+  regeneration take their locks in the same order as a password reset
+  and an account delete, so they can no longer abort one another.
+
+No database migration.
+
 ## v0.2.62 — 2026-12-10
 
 - **A hero banner without custom HTML.** With the **Banner** intro

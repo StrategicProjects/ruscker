@@ -152,6 +152,7 @@ impl EditorScope {
         db::users::UserFilter {
             search,
             visible_groups: (!self.unscoped).then_some(self.groups.as_slice()),
+            duplicates_only: false,
         }
     }
 

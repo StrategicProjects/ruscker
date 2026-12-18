@@ -15,11 +15,17 @@
 {# Flash split (#746): error vs success used to share one class + icon,
    distinguished only by an inline background colour — colour-only state,
    and errors never got role="alert". #}
-{% if flash == "last-admin" || flash == "bad-input" || flash == "exists" || flash == "weak-password" || flash == "scope-role" || flash == "scope-groups" || flash == "group-required" || flash == "self-edit" %}
+{% if flash == "last-admin" || flash == "bad-input" || flash == "exists" || flash == "bad-email" || flash == "email-exists" || flash == "weak-password" || flash == "scope-role" || flash == "scope-groups" || flash == "group-required" || flash == "self-edit" %}
   <div class="admin-login-error mb-3" role="alert">
     <i class="ti ti-alert-circle" aria-hidden="true"></i>
     {% if flash == "last-admin" %}{{ self.t("admin-users-flash-last-admin") }}
     {% else if flash == "exists" %}{{ self.t("admin-users-flash-exists") }}
+    {% else if flash == "bad-email" %}{{ self.t("admin-users-flash-bad-email") }}
+    {% else if flash == "email-exists" %}
+      {{ self.t("admin-users-flash-email-exists") }}
+      {% if let Some(owner) = conflict_user %}
+        (<a href="{{ base }}/admin/users/{{ owner }}/edit" class="underline font-medium">{{ owner }}</a>)
+      {% endif %}
     {% else if flash == "weak-password" %}{{ self.t("admin-users-flash-weak-password") }}
     {% else if flash == "scope-role" %}{{ self.t("admin-users-flash-scope-role") }}
     {% else if flash == "scope-groups" %}{{ self.t("admin-users-flash-scope-groups") }}
@@ -182,19 +188,34 @@
 {# Live region (#1057): the form swaps `#live-users` in place instead of
    reloading; `sort`/`dir` ride as hidden inputs (their defaults are
    dropped from the URL), and the header sort is server-side. #}
+{% if unscoped && duplicate_email_count > 0 %}
+<div class="admin-login-error mb-3" role="status">
+  <i class="ti ti-alert-triangle" aria-hidden="true"></i>
+  <span>{{ self.t("admin-users-duplicates-warning") }} ({{ duplicate_email_count }})</span>
+  {% if !duplicates_only %}
+    <a href="{{ base }}/admin/users?duplicates=1" class="underline font-medium">{{ self.t("admin-users-duplicates-show") }}</a>
+  {% else %}
+    <a href="{{ base }}/admin/users" class="underline font-medium">{{ self.t("admin-users-search-clear") }}</a>
+  {% endif %}
+</div>
+{% endif %}
+
 <form method="get" action="{{ base }}/admin/users" class="admin-table-toolbar"
       id="users-filter" data-live="#live-users"
       style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
   <input type="search" name="q" value="{{ q }}" autocapitalize="none"
          placeholder="{{ self.t("admin-table-search") }}"
          class="admin-table-search" style="max-width:280px">
+  {% if duplicates_only %}
+    <input type="hidden" name="duplicates" value="1">
+  {% endif %}
   <input type="hidden" name="sort" value="{{ sort }}" data-default="created" data-default-group="order">
   <input type="hidden" name="dir" value="{{ dir }}" data-default="desc" data-default-group="order">
   <button type="submit" class="admin-nav-link" style="width:auto;cursor:pointer">
     <i class="ti ti-search" aria-hidden="true"></i> {{ self.t("admin-users-search") }}
   </button>
   <span id="users-search-clear" data-live-sync>
-  {% if !q.is_empty() %}
+  {% if !q.is_empty() || duplicates_only %}
     <a href="{{ base }}/admin/users" class="text-xs text-[color:var(--text-faint)] underline">{{ self.t("admin-users-search-clear") }}</a>
   {% endif %}
   </span>

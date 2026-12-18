@@ -2100,3 +2100,236 @@ async fn a_session_is_bound_to_the_account_id_not_the_name() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
 }
+
+#[tokio::test]
+async fn duplicate_and_invalid_emails_are_rejected_on_create_edit_and_csv() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool);
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    let admin_sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let app = router(state.clone());
+
+    // 1. Create first user with mixed-case e-mail -> normalized & saved.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "username=ana.silva&password=ValidPass9!&role=viewer&groups=team-a&email=Ana.Silva%40Example.ORG",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=created"
+    );
+    let ana = ruscker_admin::db::users::fetch(&db, "ana.silva")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ana.email.as_deref(), Some("ana.silva@example.org"));
+
+    // 2. Creating a second user with the same e-mail (different case) fails with conflict.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "username=ana.mendes&password=ValidPass9!&role=viewer&groups=team-a&email=ana.silva%40example.org",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=email-exists&conflict=ana.silva"
+    );
+    assert!(ruscker_admin::db::users::fetch(&db, "ana.mendes")
+        .await
+        .unwrap()
+        .is_none());
+
+    // 3. Invalid e-mail is rejected with bad-email.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "username=carla&password=ValidPass9!&role=viewer&groups=team-a&email=not-an-email",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=bad-email"
+    );
+    assert!(ruscker_admin::db::users::fetch(&db, "carla")
+        .await
+        .unwrap()
+        .is_none());
+
+    // 4. Editing own account keeping the same e-mail succeeds; taking another user's fails.
+    ruscker_admin::db::users::create_with_profile(
+        &db,
+        "bruno",
+        "ValidPass9!",
+        Role::Viewer,
+        false,
+        &["team-a".to_string()],
+        ruscker_admin::db::users::ProfileInput {
+            setor: None,
+            email: Some("bruno@example.org"),
+            celular: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users/bruno/edit")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "role=viewer&groups=team-a&email=bruno%40example.org",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=saved"
+    );
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users/bruno/edit")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "role=viewer&groups=team-a&email=ana.silva%40example.org",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users/bruno/edit?flash=email-exists&conflict=ana.silva"
+    );
+
+    // 5. Scoped Editor hitting an out-of-scope account's e-mail does not leak its username.
+    ruscker_admin::db::users::update_profile(
+        &db,
+        "root",
+        None,
+        Some("admin@example.org"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    ruscker_admin::db::users::create(
+        &db,
+        "ed1",
+        "ValidPass9!",
+        Role::Editor,
+        false,
+        &["team-a".to_string()],
+        None,
+    )
+    .await
+    .unwrap();
+    let ed_sid = state
+        .admin_sessions
+        .create(Role::Editor, Some("ed1".into()))
+        .await;
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users")
+                .header("cookie", format!("{COOKIE_NAME}={ed_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "username=novo.ed&password=ValidPass9!&role=viewer&groups=team-a&email=admin%40example.org",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=email-exists"
+    );
+
+    // 6. CSV import confirm skips existing e-mails, in-CSV duplicates, and invalid e-mails.
+    let csv = "username,role,password,groups,setor,email,celular\n\
+               ok.user,viewer,ValidPass9!,team-a,,ok.user@example.org,\n\
+               dup.csv,viewer,ValidPass9!,team-a,,OK.USER@example.org,\n\
+               dup.db,viewer,ValidPass9!,team-a,,ana.silva@example.org,\n\
+               bad.mail,viewer,ValidPass9!,team-a,,invalid-mail,\n";
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/users/import/confirm")
+                .header("cookie", format!("{COOKIE_NAME}={admin_sid}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!("raw_csv={}", urlencoding::encode(csv))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users?flash=imported&n=1&skipped=3"
+    );
+    assert!(ruscker_admin::db::users::fetch(&db, "ok.user")
+        .await
+        .unwrap()
+        .is_some());
+    assert!(ruscker_admin::db::users::fetch(&db, "dup.csv")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(ruscker_admin::db::users::fetch(&db, "dup.db")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(ruscker_admin::db::users::fetch(&db, "bad.mail")
+        .await
+        .unwrap()
+        .is_none());
+}

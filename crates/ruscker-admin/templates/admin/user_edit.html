@@ -53,6 +53,7 @@
     </div>
   {% else %}
   <form method="post" action="{{ base }}/admin/users/{{ user.username }}/edit" autocomplete="off">
+    <input type="hidden" name="account_id" value="{{ user.id }}">
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
       <label class="admin-login-field" style="margin:0">
         <span class="admin-login-label">{{ self.t("admin-users-role") }}</span>
@@ -140,6 +141,7 @@
   <p class="text-xs text-[color:var(--text-faint)] mt-1 mb-3">{{ self.t("admin-users-password-reset-hint") }}</p>
   <form method="post" action="{{ base }}/admin/users/{{ user.username }}/password"
         style="display:flex;gap:8px;align-items:end;flex-wrap:wrap" autocomplete="off">
+    <input type="hidden" name="account_id" value="{{ user.id }}">
     <label class="admin-login-field" style="margin:0;max-width:300px">
       <span class="admin-login-label">{{ self.t("admin-users-new-password") }}</span>
       <span style="position:relative;display:block">

@@ -2790,3 +2790,69 @@ async fn delete_and_mfa_reset_refuse_a_page_that_showed_another_account() {
     .await;
     assert_eq!(loc, "/admin/users?flash=deleted");
 }
+
+/// Every per-user form carries the id of the account the page showed, not
+/// only delete and MFA reset: an edit or a password reset confirmed on a page
+/// opened for one account must not land on another account that took the
+/// name meanwhile.
+#[tokio::test]
+async fn edit_and_password_reset_refuse_a_page_that_showed_another_account() {
+    let (state, pool) = state_with_db().await;
+    let db = ruscker_admin::db::ConfigDb::Sqlite(pool);
+    ruscker_admin::db::users::create(&db, "root", "Root-Pass9!", Role::Admin, false, &[], None)
+        .await
+        .unwrap();
+    ruscker_admin::db::users::create(&db, "alice", "ValidPass9!", Role::Viewer, false, &[], None)
+        .await
+        .unwrap();
+    let shown = ruscker_admin::db::users::fetch(&db, "alice").await.unwrap().unwrap();
+    let sid = state
+        .admin_sessions
+        .create(Role::Admin, Some("root".into()))
+        .await;
+    let app = router(state.clone());
+
+    let page = get_body(&app, &sid, "/admin/users/alice/edit").await;
+    assert_eq!(
+        page.matches(&format!(r#"name="account_id" value="{}""#, shown.id)).count(),
+        2,
+        "the edit form and the password form carry the account id"
+    );
+
+    ruscker_admin::db::users::delete(&db, "alice", None).await.unwrap();
+    ruscker_admin::db::users::create(&db, "alice", "ValidPass9!", Role::Viewer, false, &[], None)
+        .await
+        .unwrap();
+
+    for (path, body) in [
+        ("/admin/users/alice/edit", "role=editor&groups=team-a&setor=Ops"),
+        ("/admin/users/alice/password", "password=Another%23Pass9"),
+        ("/admin/users/alice/role", "role=editor"),
+        ("/admin/users/alice/groups", "groups=team-a"),
+        ("/admin/users/alice/profile", "setor=Ops&email=&celular="),
+    ] {
+        let loc = post_form_location(
+            &app,
+            &sid,
+            path,
+            &format!("{body}&account_id={}", shown.id),
+        )
+        .await;
+        assert_eq!(loc, "/admin/users?flash=stale", "{path}");
+    }
+    let now = ruscker_admin::db::users::fetch(&db, "alice").await.unwrap().unwrap();
+    assert_eq!(now.role, Role::Viewer);
+    assert!(now.groups.is_empty());
+    assert_eq!(now.setor, None);
+    assert!(
+        ruscker_admin::db::users::verify_login(&db, "alice", "ValidPass9!")
+            .await
+            .unwrap()
+            .is_some(),
+        "the new account keeps its password"
+    );
+
+    // Without the field (a script) the request is still accepted.
+    let loc = post_form_location(&app, &sid, "/admin/users/alice/profile", "setor=Ops&email=&celular=").await;
+    assert_eq!(loc, "/admin/users?flash=saved");
+}

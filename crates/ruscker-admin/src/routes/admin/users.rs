@@ -350,17 +350,29 @@ async fn check_email_input(
 /// account is no longer that row (moved to another team, promoted, or
 /// replaced by a new account of the same name) — see
 /// [`db::users::AccountSnapshot`].
+///
+/// `shown_account_id` is the id of the account the submitting page showed,
+/// when the form sent one: the name may have passed to another account while
+/// the page sat open, and a change confirmed for one person must not land on
+/// another. Checked AFTER the scope, so an account outside it is still a
+/// plain 404. `None` (the GET of the edit page, a script) skips it.
 async fn scoped_target(
     pool: &crate::db::ConfigDb,
     scope: &EditorScope,
     raw_username: &str,
+    shown_account_id: Option<&str>,
 ) -> Result<(db::users::UserRow, db::users::AccountSnapshot), Response> {
     let username = db::users::normalize_username(raw_username);
     if !db::users::is_valid_username(&username) {
         return Err(StatusCode::NOT_FOUND.into_response());
     }
     match db::users::fetch_with_snapshot(pool, &username).await {
-        Ok(Some((user, snapshot))) if scope.may_touch_user(&user) => Ok((user, snapshot)),
+        Ok(Some((user, snapshot))) if scope.may_touch_user(&user) => {
+            if shown_account_id.is_some_and(|shown| !shown.is_empty() && shown != user.id) {
+                return Err(redirect_flash("stale"));
+            }
+            Ok((user, snapshot))
+        }
         Ok(Some(_)) | Ok(None) => Err(StatusCode::NOT_FOUND.into_response()),
         Err(e) => {
             tracing::error!(error = ?e, %username, "fetch scoped user target failed");
@@ -794,7 +806,7 @@ async fn edit(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let user = match scoped_target(pool, &scope, &username).await {
+    let user = match scoped_target(pool, &scope, &username, None).await {
         Ok((user, _)) => user,
         Err(response) => return response,
     };
@@ -867,6 +879,9 @@ async fn edit(
 
 #[derive(Debug, Deserialize)]
 struct EditForm {
+    /// Id of the account the page showed (see [`ShownAccountForm`]).
+    #[serde(default)]
+    account_id: Option<String>,
     /// The person's full name; blank clears it, absent leaves it alone.
     #[serde(default)]
     full_name: Option<String>,
@@ -891,7 +906,8 @@ async fn save_edit(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let (current, snapshot) = match scoped_target(pool, &scope, &username).await {
+    let (current, snapshot) =
+        match scoped_target(pool, &scope, &username, form.account_id.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -971,6 +987,9 @@ async fn save_edit(
 
 #[derive(Debug, Deserialize)]
 pub struct ProfileForm {
+    /// Id of the account the page showed (see [`ShownAccountForm`]).
+    #[serde(default)]
+    account_id: Option<String>,
     #[serde(default)]
     pub setor: String,
     #[serde(default)]
@@ -988,7 +1007,8 @@ async fn set_profile(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+    let (target, snapshot) =
+        match scoped_target(pool, &scope, &username, form.account_id.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -1028,6 +1048,9 @@ async fn set_profile(
 
 #[derive(Debug, Deserialize)]
 pub struct GroupsForm {
+    /// Id of the account the page showed (see [`ShownAccountForm`]).
+    #[serde(default)]
+    account_id: Option<String>,
     /// Comma-separated group names; canonicalized in `db::users`.
     #[serde(default)]
     pub groups: String,
@@ -1042,7 +1065,8 @@ async fn set_groups(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+    let (target, snapshot) =
+        match scoped_target(pool, &scope, &username, form.account_id.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -1080,6 +1104,9 @@ async fn set_groups(
 
 #[derive(Debug, Deserialize)]
 pub struct RoleForm {
+    /// Id of the account the page showed (see [`ShownAccountForm`]).
+    #[serde(default)]
+    account_id: Option<String>,
     #[serde(default)]
     pub role: String,
 }
@@ -1093,7 +1120,8 @@ async fn set_role(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+    let (target, snapshot) =
+        match scoped_target(pool, &scope, &username, form.account_id.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -1141,6 +1169,9 @@ async fn set_role(
 
 #[derive(Debug, Deserialize)]
 pub struct ResetForm {
+    /// Id of the account the page showed (see [`ShownAccountForm`]).
+    #[serde(default)]
+    account_id: Option<String>,
     #[serde(default)]
     pub password: String,
 }
@@ -1154,7 +1185,8 @@ async fn reset_password(
     let Some(pool) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let (target, snapshot) = match scoped_target(pool, &scope, &username).await {
+    let (target, snapshot) =
+        match scoped_target(pool, &scope, &username, form.account_id.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };

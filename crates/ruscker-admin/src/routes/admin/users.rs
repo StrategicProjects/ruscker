@@ -288,15 +288,30 @@ enum EmailCheck {
     Conflict(Option<String>),
 }
 
+/// Validate the e-mail typed in a form and check that no other account
+/// holds it. `current` is the account being edited (`None` on creation).
+///
+/// An e-mail that is the one the account ALREADY has is accepted without
+/// either check: accounts created before uniqueness existed may share an
+/// address (or hold one the validator would refuse), and saving an unrelated
+/// field (role, groups, department) must not be blocked by that. Only a NEW
+/// address has to be valid and free.
 async fn check_email_input(
     pool: &crate::db::ConfigDb,
     scope: &EditorScope,
     raw: &str,
-    exclude_username: Option<&str>,
+    current: Option<&db::users::UserRow>,
 ) -> Result<EmailCheck, Response> {
     let Some(email) = db::users::normalize_email(raw) else {
         return Ok(EmailCheck::Ok(None));
     };
+    let stored = current
+        .and_then(|u| u.email.as_deref())
+        .and_then(db::users::normalize_email);
+    if stored.as_deref() == Some(email.as_str()) {
+        return Ok(EmailCheck::Ok(Some(email)));
+    }
+    let exclude_username = current.map(|u| u.username.as_str());
     if !db::users::is_valid_email(&email) {
         return Ok(EmailCheck::Invalid);
     }
@@ -357,7 +372,11 @@ async fn index(
     // Server-side pagination + search (#999): count first, clamp the
     // requested page into range, then fetch only that page's rows.
     let search = q.q.as_deref().unwrap_or("").trim().to_string();
-    let duplicates_only = q.duplicates.as_deref() == Some("1");
+    // Admin-only, like the banner that links here: the duplicate test looks
+    // at EVERY account, so for a scoped Editor a visible row showing up under
+    // this filter would reveal that an account outside their scope holds the
+    // same address. For them the parameter is ignored.
+    let duplicates_only = scope.unscoped && q.duplicates.as_deref() == Some("1");
     let mut filter = scope.user_filter(&search);
     filter.duplicates_only = duplicates_only;
     let total = match db::users::count_filtered(pool, &filter).await {
@@ -487,6 +506,10 @@ pub struct ExportQuery {
     pub scope: ExportScope,
     #[serde(default)]
     pub q: Option<String>,
+    /// `1` with `scope=filtered`: only accounts sharing an e-mail, the
+    /// same filter as the page's `?duplicates=1`.
+    #[serde(default)]
+    pub duplicates: Option<String>,
 }
 
 /// CSV export of the users table (#1056). **Admin-only**, like the CSV
@@ -514,11 +537,13 @@ async fn export_csv(
     };
     // `scope=filtered` with an empty term IS "all" — say so in the audit
     // row rather than recording a filter that filtered nothing.
-    let filtered = !search.is_empty();
+    let duplicates_only =
+        q.scope == ExportScope::Filtered && q.duplicates.as_deref() == Some("1");
+    let filtered = !search.is_empty() || duplicates_only;
     let filter = db::users::UserFilter {
         search: &search,
         visible_groups: None,
-        duplicates_only: false,
+        duplicates_only,
     };
     let users = match db::users::list_filtered(pool, &filter).await {
         Ok(u) => u,
@@ -533,6 +558,7 @@ async fn export_csv(
     let diff = serde_json::json!({
         "scope": if filtered { "filtered" } else { "all" },
         "q": search,
+        "duplicates": duplicates_only,
         "rows": users.len(),
     })
     .to_string();
@@ -859,7 +885,7 @@ async fn save_edit(
         return redirect_edit_flash(&username, "scope-groups");
     }
     let groups = scope.merge_preserving_out_of_scope(&current.groups, &requested_groups);
-    let email = match check_email_input(pool, &scope, &form.email, Some(&username)).await {
+    let email = match check_email_input(pool, &scope, &form.email, Some(&current)).await {
         Ok(EmailCheck::Ok(email)) => email,
         Ok(EmailCheck::Invalid) => return redirect_edit_flash(&username, "bad-email"),
         Ok(EmailCheck::Conflict(owner)) => {
@@ -934,7 +960,7 @@ async fn set_profile(
         Ok(user) => user,
         Err(response) => return response,
     };
-    let email = match check_email_input(pool, &scope, &form.email, Some(&target.username)).await {
+    let email = match check_email_input(pool, &scope, &form.email, Some(&target)).await {
         Ok(EmailCheck::Ok(email)) => email,
         Ok(EmailCheck::Invalid) => return redirect_flash("bad-email"),
         Ok(EmailCheck::Conflict(owner)) => return redirect_email_conflict(owner.as_deref()),
@@ -1292,7 +1318,6 @@ fn parse_csv_users(body: &str) -> Result<Vec<CsvRow>, &'static str> {
     };
 
     let mut rows = Vec::new();
-    let mut seen_emails = std::collections::HashSet::new();
     for (line_no, line) in lines {
         let f = split_csv_line(line);
         let username = db::users::normalize_username(&get(&f, Some(i_user)));
@@ -1314,8 +1339,6 @@ fn parse_csv_users(body: &str) -> Result<Vec<CsvRow>, &'static str> {
             Some("bad-role")
         } else if !email.is_empty() && !db::users::is_valid_email(&email) {
             Some("bad-email")
-        } else if !email.is_empty() && !seen_emails.insert(email.clone()) {
-            Some("duplicate-email")
         } else {
             None
         };
@@ -1408,12 +1431,21 @@ async fn import(
             return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
         }
     };
+    // An address is taken inside the file only by a row that WILL be
+    // imported — the same rule the confirm step applies, where an address is
+    // reserved after a successful insert. A row skipped for another reason
+    // (its username already exists) must not block a later valid row.
+    let mut seen_emails = std::collections::HashSet::new();
     for r in &mut rows {
         if r.error.is_none() {
             if matches!(db::users::fetch(pool, &r.username).await, Ok(Some(_))) {
                 r.exists = true;
-            } else if !r.email.is_empty() && existing_emails.contains_key(&r.email) {
-                r.error = Some("email-exists");
+            } else if !r.email.is_empty() {
+                if existing_emails.contains_key(&r.email) {
+                    r.error = Some("email-exists");
+                } else if !seen_emails.insert(r.email.clone()) {
+                    r.error = Some("duplicate-email");
+                }
             }
         }
     }

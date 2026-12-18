@@ -228,8 +228,8 @@
     <a href="{{ base }}/admin/users/export.csv?scope=all" class="admin-nav-link" style="width:auto" data-users-export="all" download>
       <i class="ti ti-download" aria-hidden="true"></i> {{ self.t("admin-users-export-all") }}
     </a>
-    {% if !q.is_empty() %}
-      <a href="{{ base }}/admin/users/export.csv?scope=filtered&q={{ q|urlencode }}" class="admin-nav-link" style="width:auto" data-users-export="filtered" download>
+    {% if !q.is_empty() || duplicates_only %}
+      <a href="{{ base }}/admin/users/export.csv?scope=filtered&q={{ q|urlencode }}{% if duplicates_only %}&duplicates=1{% endif %}" class="admin-nav-link" style="width:auto" data-users-export="filtered" download>
         <i class="ti ti-download" aria-hidden="true"></i> {{ self.t("admin-users-export-filtered") }} ({{ total }})
       </a>
     {% endif %}

@@ -1051,6 +1051,13 @@ pub async fn create_with_profile(
     let setor = norm(profile.setor);
     let email = profile.email.and_then(normalize_email);
     let celular = norm(profile.celular);
+    // The initial profile gets its own `user.profile` audit row, written in
+    // the creation transaction, so the log shows the first e-mail an account
+    // had (`user.create` records only the role). No row when nothing was
+    // filled in.
+    let profile_diff = (setor.is_some() || email.is_some() || celular.is_some()).then(|| {
+        serde_json::json!({ "setor": setor, "email": email, "celular": celular }).to_string()
+    });
     // argon2id hashing is CPU-bound — blocking pool, not a tokio
     // worker (#744).
     let hash = {
@@ -1088,6 +1095,19 @@ pub async fn create_with_profile(
             .await
             .with_context(|| format!("insert user {username}"))?;
             audit(&mut tx, actor, "user.create", &username, &role, now).await?;
+            if let Some(diff) = &profile_diff {
+                sqlx::query(
+                    "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+                     VALUES (?, 'user.profile', ?, ?, ?)",
+                )
+                .bind(actor)
+                .bind(format!("user:{username}"))
+                .bind(diff)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .context("audit initial profile")?;
+            }
             tx.commit().await.context("commit user create")?;
         }
         ConfigDb::Postgres(pool) => {
@@ -1114,6 +1134,19 @@ pub async fn create_with_profile(
             .await
             .with_context(|| format!("insert user {username}"))?;
             audit_pg(&mut tx, actor, "user.create", &username, &role, now).await?;
+            if let Some(diff) = &profile_diff {
+                sqlx::query(
+                    "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+                     VALUES ($1, 'user.profile', $2, $3, $4)",
+                )
+                .bind(actor)
+                .bind(format!("user:{username}"))
+                .bind(diff)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .context("audit initial profile")?;
+            }
             tx.commit().await.context("commit user create")?;
         }
     }

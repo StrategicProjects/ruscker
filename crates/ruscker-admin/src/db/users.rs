@@ -555,6 +555,11 @@ pub enum UserOrder {
     UsernameDesc,
     RoleAsc,
     RoleDesc,
+    /// Accounts with the same e-mail next to each other, oldest first: the
+    /// default order of the duplicates filter. There is no e-mail column
+    /// header; the page asks for this order when the filter is on and no
+    /// other was chosen.
+    EmailAsc,
 }
 
 impl UserOrder {
@@ -569,6 +574,7 @@ impl UserOrder {
             "role" if desc => Self::RoleDesc,
             "role" => Self::RoleAsc,
             "created" if dir.eq_ignore_ascii_case("asc") => Self::CreatedAsc,
+            "email" => Self::EmailAsc,
             _ => Self::CreatedDesc,
         }
     }
@@ -582,6 +588,7 @@ impl UserOrder {
             Self::UsernameDesc => ("username", "desc"),
             Self::RoleAsc => ("role", "asc"),
             Self::RoleDesc => ("role", "desc"),
+            Self::EmailAsc => ("email", "asc"),
         }
     }
 
@@ -595,6 +602,7 @@ impl UserOrder {
             Self::UsernameDesc => " ORDER BY username DESC",
             Self::RoleAsc => " ORDER BY role ASC, username ASC",
             Self::RoleDesc => " ORDER BY role DESC, username ASC",
+            Self::EmailAsc => " ORDER BY lower(trim(email)) ASC, created_at ASC, username ASC",
         }
     }
 }
@@ -633,11 +641,7 @@ async fn list_with(
                    FROM users
                   WHERE 1=1";
     let search = filter.search.trim();
-    let order_sql = if filter.duplicates_only && order == UserOrder::CreatedDesc {
-        " ORDER BY lower(trim(email)) ASC, created_at ASC, username ASC"
-    } else {
-        order.sql()
-    };
+    let order_sql = order.sql();
     let rows: Vec<Row> = match db {
         ConfigDb::Sqlite(pool) => {
             let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> = sqlx::QueryBuilder::new(SELECT);
@@ -2851,6 +2855,99 @@ mod tests {
         assert_eq!(count_admins(&db).await.unwrap(), 1);
     }
 
+    // The e-mail queries through the `ConfigDb::Postgres` arm against a real
+    // daemon: creation with a profile (and its audit row), the
+    // case-insensitive lookup, the duplicates filter with its count and
+    // grouped order, and the map the CSV import reads.
+    #[cfg(feature = "postgres-it")]
+    #[tokio::test]
+    async fn emails_against_real_postgres() {
+        let _guard = crate::db::pg_test_lock().lock().await;
+        let url = std::env::var("RUSCKER_TEST_PG_URL")
+            .expect("set RUSCKER_TEST_PG_URL to a reachable postgres:// DSN");
+        let pg = crate::db::open_pg(&url).await.unwrap();
+        sqlx::query("DELETE FROM users").execute(&pg).await.unwrap();
+        sqlx::query("DELETE FROM audit_log WHERE target LIKE 'user:pgmail%'")
+            .execute(&pg)
+            .await
+            .unwrap();
+        let db = ConfigDb::Postgres(pg.clone());
+
+        create_with_profile(
+            &db,
+            "pgmail.one",
+            "CorrectPass9!",
+            Role::Viewer,
+            false,
+            &[],
+            ProfileInput {
+                setor: Some("Ops"),
+                email: Some("  Shared@Example.ORG "),
+                celular: None,
+            },
+            Some("root"),
+        )
+        .await
+        .unwrap();
+        let one = fetch(&db, "pgmail.one").await.unwrap().unwrap();
+        assert_eq!(one.email.as_deref(), Some("shared@example.org"));
+        assert_eq!(one.setor.as_deref(), Some("Ops"));
+        let (diff,): (String,) = sqlx::query_as(
+            "SELECT diff_json FROM audit_log
+              WHERE action = 'user.profile' AND target = 'user:pgmail.one'",
+        )
+        .fetch_one(&pg)
+        .await
+        .expect("creation with a profile leaves a user.profile row");
+        assert!(diff.contains("shared@example.org"), "{diff}");
+
+        // Lookup: case-insensitive, and blind to the excluded account.
+        let found = find_by_email(&db, "SHARED@example.org", None).await.unwrap().unwrap();
+        assert_eq!(found.username, "pgmail.one");
+        assert!(find_by_email(&db, "shared@example.org", Some("pgmail.one"))
+            .await
+            .unwrap()
+            .is_none());
+
+        // A second holder (the storage layer does not check uniqueness), one
+        // account with another address and one with none.
+        for who in ["pgmail.two", "pgmail.solo", "pgmail.none"] {
+            create(&db, who, "CorrectPass9!", Role::Viewer, false, &[], None)
+                .await
+                .unwrap();
+        }
+        update_profile(&db, "pgmail.two", None, Some("shared@example.org"), None, None)
+            .await
+            .unwrap();
+        update_profile(&db, "pgmail.solo", None, Some("solo@example.org"), None, None)
+            .await
+            .unwrap();
+
+        assert_eq!(duplicate_email_count(&db).await.unwrap(), 2);
+        let dups = UserFilter {
+            search: "",
+            visible_groups: None,
+            duplicates_only: true,
+        };
+        assert_eq!(count_filtered(&db, &dups).await.unwrap(), 2);
+        let names: Vec<String> = list_page_ordered(&db, &dups, UserOrder::EmailAsc, 50, 0)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|u| u.username)
+            .collect();
+        assert_eq!(names, vec!["pgmail.one", "pgmail.two"]);
+
+        let emails = existing_emails(&db).await.unwrap();
+        assert_eq!(emails.len(), 2);
+        assert_eq!(
+            emails.get("shared@example.org").map(String::as_str),
+            Some("pgmail.one")
+        );
+
+        sqlx::query("DELETE FROM users").execute(&pg).await.unwrap();
+    }
+
     #[test]
     fn email_normalization_and_validation() {
         assert_eq!(normalize_email("  "), None);
@@ -2925,7 +3022,9 @@ mod tests {
             duplicates_only: true,
         };
         assert_eq!(count_filtered(&db, &dup_filter).await.unwrap(), 2);
-        let dup_rows = list_page(&db, &dup_filter, 50, 0).await.unwrap();
+        let dup_rows = list_page_ordered(&db, &dup_filter, UserOrder::EmailAsc, 50, 0)
+            .await
+            .unwrap();
         let names: Vec<&str> = dup_rows.iter().map(|r| r.username.as_str()).collect();
         assert_eq!(names, vec!["alice", "alice.dup"]);
 

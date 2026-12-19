@@ -100,11 +100,6 @@ req-access-groups-ph = Separados por vírgula (ex.: analise, relatorios)
 req-access-justification = Justificativa
 req-access-justification-ph = Descreva o motivo do acesso
 req-access-submit = Enviar solicitação
-mail-req-received-subject = Solicitação de acesso recebida
-mail-req-received-body =
-    Olá { $username },
-
-    Recebemos sua solicitação de acesso ao portal. Ela foi encaminhada para análise e você será notificado por e-mail assim que houver uma decisão.
 mail-req-group-approved-subject = Novo acesso liberado
 mail-req-group-approved-body =
     Olá { $username },

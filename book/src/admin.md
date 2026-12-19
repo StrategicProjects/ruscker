@@ -120,7 +120,9 @@ username, e-mail, the groups or apps wanted and a justification. A signed-in
 person asks for more groups at `/account/access-request`. Both land in
 **Requests** (`/admin/access-requests`).
 
-- **Who reviews.** Admins see every request. An Editor sees a request only
+- **Who reviews.** Admins see every request. For an Editor what counts is the
+  group asked for, not who asks: the request may come from a visitor or from
+  someone in none of the Editor's groups. An Editor sees a request only
   when it asks for at least one of the Editor's own groups; a group request
   from an Admin account, or from the Editor's own account, is not shown.
 - **What an Editor may grant.** The approval form comes filled in with
@@ -145,9 +147,9 @@ person asks for more groups at `/account/access-request`. Both land in
 - **Rejecting** closes the request. The note you type is e-mailed to the
   person when e-mail is working and the request has an address — write it
   for them to read.
-- **Messages.** With e-mail enabled, a public request for a new account is
-  acknowledged by e-mail; a signed-in request for groups is not. Granting
-  groups and rejecting send a notice when the request or the account has an
+- **Messages.** Sending a request is confirmed on the page only — no receipt
+  is e-mailed. With e-mail enabled, approving a new account sends its first
+  password, and granting groups and rejecting send a notice when the request or the account has an
   address. Each goes out in the language of whoever triggered it.
 - **The queue** has two views, **Waiting** and **Reviewed**, fifty requests a
   page. Reviewed requests are removed after `server.activity-retention-days`

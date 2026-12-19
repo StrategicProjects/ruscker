@@ -280,7 +280,7 @@ async fn issue_and_mail_link(state: &AppState, loc: Locale, identifier: &str) {
     args.set("link", link);
     args.set("minutes", RESET_TOKEN_TTL_MINS);
     let body = state.locales.t(loc, "mail-reset-body", Some(&args));
-    state.mailer.send(MailMessage { to: email, subject, body });
+    state.mailer.send(MailMessage { to: email, subject, body, follows: None });
 }
 
 /// The one answer of a recovery request, whatever happened behind it.
@@ -513,6 +513,7 @@ async fn reset_submit(
                 to: email.to_string(),
                 subject,
                 body,
+                follows: None,
             });
         }
     }
@@ -591,9 +592,37 @@ pub(crate) async fn send_welcome_email(
         body.push_str(cfg.welcome_notice.trim());
     }
 
+    // The message carries a working password and may wait minutes for its
+    // turn: it is tied to the account AND to this very password, and
+    // checked again when it leaves (address corrected → the new address;
+    // password replaced, expired or account gone → not sent). The password
+    // is verified against what is stored now, so a username that changed
+    // hands — or got another password — since the caller's write cannot
+    // have this one mailed to it.
+    let follows = match db::users::id_and_password_hash(db, username).await {
+        Ok(Some((user_id, stored))) => {
+            let plain = initial_password.to_string();
+            let check = stored.clone();
+            let matches = tokio::task::spawn_blocking(move || db::users::verify_password(&plain, &check))
+                .await
+                .unwrap_or(false);
+            if !matches {
+                tracing::warn!("the account's password changed before its welcome e-mail was written; not sending it");
+                return false;
+            }
+            Some(crate::mailer::AccountMail::new(user_id, &stored))
+        }
+        // No such account (any more): nothing to send a first password for.
+        Ok(None) => return false,
+        Err(e) => {
+            tracing::warn!(error = ?e, "account lookup for the welcome e-mail failed");
+            return false;
+        }
+    };
     state.mailer.send(MailMessage {
         to: to_email.to_string(),
         subject,
         body,
+        follows,
     })
 }

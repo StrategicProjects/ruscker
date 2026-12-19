@@ -529,6 +529,7 @@ async fn test_smtp(
         to: to.to_string(),
         subject: state.locales.t(loc, "mail-smtp-test-subject", None),
         body: state.locales.t(loc, "mail-smtp-test-body", Some(&args)),
+        follows: None,
     };
     match crate::mailer::send_now(&cfg, &msg).await {
         Ok(()) => Redirect::to("/admin/system?flash=smtp-test-ok").into_response(),

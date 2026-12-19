@@ -100,11 +100,6 @@ req-access-groups-ph = Séparés par des virgules (ex. : analytique, rapports)
 req-access-justification = Justification
 req-access-justification-ph = Décrivez pourquoi vous avez besoin de cet accès
 req-access-submit = Envoyer la demande
-mail-req-received-subject = Demande d'accès reçue
-mail-req-received-body =
-    Bonjour { $username },
-
-    Nous avons bien reçu votre demande d'accès au portail. Elle est en cours d'examen et vous serez notifié par e-mail dès qu'une décision sera prise.
 mail-req-group-approved-subject = Nouvel accès accordé
 mail-req-group-approved-body =
     Bonjour { $username },

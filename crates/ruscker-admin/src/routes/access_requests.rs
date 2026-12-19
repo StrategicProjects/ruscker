@@ -14,7 +14,6 @@ use serde::Deserialize;
 use crate::auth::AdminSession;
 use crate::db;
 use crate::i18n::{Locale, Locales};
-use crate::mailer::MailMessage;
 use crate::theme::Theme;
 use crate::AppState;
 
@@ -223,8 +222,8 @@ async fn public_submit(
     }
 
     // Everything that depends on WHETHER the username or the address is
-    // already known — the account lookup, storing the request, the receipt
-    // — runs in a task of its own, and the page answers "submitted" without
+    // already known — the account lookup, storing the request — runs in a
+    // task of its own, and the page answers "submitted" without
     // waiting for it: the same answer, after the same work, for a username
     // that exists and for one that does not.
     let task_state = state.clone();
@@ -237,7 +236,7 @@ async fn public_submit(
         justification: justification.to_string(),
     };
     tokio::spawn(async move {
-        store_public_request(&task_state, loc, request).await;
+        store_public_request(&task_state, request).await;
     });
 
     render_page(true, "", StatusCode::OK).await
@@ -253,10 +252,9 @@ struct PublicRequest {
     justification: String,
 }
 
-/// Store a public request unless its username already has an account, and
-/// acknowledge it by e-mail. Nothing here reaches the person who submitted
-/// the form except that receipt.
-async fn store_public_request(state: &AppState, loc: Locale, req: PublicRequest) {
+/// Store a public request unless its username already has an account.
+/// Nothing here reaches the person who submitted the form.
+async fn store_public_request(state: &AppState, req: PublicRequest) {
     let Some(db) = state.db.as_ref() else { return };
     match db::users::fetch(db, &req.username).await {
         Ok(None) => {}
@@ -267,9 +265,7 @@ async fn store_public_request(state: &AppState, loc: Locale, req: PublicRequest)
             return;
         }
     }
-    // One open request per username AND per e-mail address (the receipt
-    // below goes to an address nobody has verified, so the form must not be
-    // a way to send someone the same message over and over), and a ceiling
+    // One open request per username AND per e-mail address, and a ceiling
     // on the whole queue — all decided by the statement that stores the
     // request, so submissions arriving together cannot slip past.
     let stored = db::access_requests::submit(
@@ -290,15 +286,11 @@ async fn store_public_request(state: &AppState, loc: Locale, req: PublicRequest)
     )
     .await;
     match stored {
-        Ok(db::access_requests::Submitted::Stored(_)) => {
-            if crate::mailer::is_enabled(db).await {
-                let subject = state.locales.t(loc, "mail-req-received-subject", None);
-                let mut args = fluent_bundle::FluentArgs::new();
-                args.set("username", req.username.clone());
-                let body = state.locales.t(loc, "mail-req-received-body", Some(&args));
-                state.mailer.send(MailMessage { to: req.email.clone(), subject, body });
-            }
-        }
+        // No receipt is sent. It would go to an address nobody has verified,
+        // and — sent only when a request was stored — it would tell whoever
+        // typed that address whether the username was free. The person
+        // hears by e-mail when a reviewer decides.
+        Ok(db::access_requests::Submitted::Stored(_)) => {}
         Ok(db::access_requests::Submitted::Duplicate) => {}
         // The queue filled between the page's check and this insert.
         Ok(db::access_requests::Submitted::QueueFull) => {

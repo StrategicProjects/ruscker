@@ -22,6 +22,7 @@ use crate::i18n::{Locale, Locales};
 use crate::theme::Theme;
 use crate::AppState;
 
+pub mod access_requests;
 pub mod audit;
 pub mod blocks;
 pub mod user_activity;
@@ -92,6 +93,7 @@ pub fn routes() -> Router<AppState> {
         .merge(logs::routes())
         .merge(schedules_ui::routes())
         .merge(users::routes())
+        .merge(access_requests::routes())
         .merge(system::routes())
 }
 
@@ -129,6 +131,10 @@ struct LoginPage<'a> {
     /// Set when the person arrived from an SSO client: the system they
     /// are signing in to, so the page can say so.
     sso_client: Option<SsoClientBrand>,
+    /// Show "Forgot password" link (when SMTP is enabled).
+    show_forgot_password: bool,
+    /// Show "Request access" link (when public access requests are enabled).
+    show_request_access: bool,
 }
 
 /// Name and logo of the SSO client a sign-in is for.
@@ -414,6 +420,18 @@ async fn login_page<'a>(
     let next_encoded = url::form_urlencoded::byte_serialize(next.as_bytes()).collect();
     let brand = super::landing::portal_brand(state, loc).await;
     let sso_client = sso_client_brand(state, &next).await;
+    let (show_forgot_password, show_request_access) = match state.db.as_ref() {
+        Some(db) if !bootstrap => {
+            let forgot = crate::mailer::is_enabled(db).await;
+            let req_access = db::settings::get(db, db::settings::ACCESS_REQUESTS_ENABLED)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|v| v == "true");
+            (forgot, req_access)
+        }
+        _ => (false, false),
+    };
     LoginPage {
         brand_title: brand.title,
         brand_logo: brand.logo_src,
@@ -421,6 +439,8 @@ async fn login_page<'a>(
         layout: brand.login_layout,
         side_image: brand.login_image_src,
         sso_client,
+        show_forgot_password,
+        show_request_access,
         locale: loc,
         theme,
         locales: &state.locales,
@@ -1222,6 +1242,7 @@ mod tests {
             catalog_cache: Arc::new(tokio::sync::RwLock::new(None)),
             access_counter: Arc::new(crate::access_counter::AccessCounter::default()),
             alerts: crate::alerts::AlertSink::default(),
+            mailer: crate::mailer::MailSink::default(),
             activity: crate::activity::ActivitySink::default(),
         }
     }
@@ -1403,6 +1424,8 @@ mod tests {
             layout: "card",
             side_image: None,
             sso_client: sso.then(|| super::SsoClientBrand { name: "Ykatu".into(), logo_src: None }),
+            show_forgot_password: false,
+            show_request_access: false,
         }
         .render()
         .expect("render login")
@@ -1458,6 +1481,8 @@ mod tests {
             layout: "card",
             side_image: None,
             sso_client: None,
+            show_forgot_password: false,
+            show_request_access: false,
         }
         .render()
         .expect("render login");
@@ -1512,6 +1537,8 @@ mod tests {
             layout: "card",
             side_image: None,
             sso_client: None,
+            show_forgot_password: false,
+            show_request_access: false,
         }
         .render()
         .expect("render login");

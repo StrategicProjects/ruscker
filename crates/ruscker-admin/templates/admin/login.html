@@ -111,8 +111,18 @@
     </label>
     <label class="admin-login-field">
       <span class="admin-login-label">{{ self.t("admin-login-password-label") }}</span>
-      <input type="password" name="password" required autocomplete="current-password"
-             placeholder="{{ self.t("admin-login-password-placeholder") }}">
+      <span class="pw-input-wrap">
+        <input type="password" name="password" required autocomplete="current-password"
+               placeholder="{{ self.t("admin-login-password-placeholder") }}">
+        <button type="button" class="pw-toggle-btn"
+                data-pw-toggle
+                data-label-show="{{ self.t("pw-toggle-show") }}"
+                data-label-hide="{{ self.t("pw-toggle-hide") }}"
+                aria-label="{{ self.t("pw-toggle-show") }}"
+                aria-pressed="false">
+          <i class="ti ti-eye" aria-hidden="true"></i>
+        </button>
+      </span>
     </label>
   {% endif %}
 
@@ -129,10 +139,16 @@
      token form, the way back to the normal form stays visible. And when
      the sign-in is for another system (SSO), the link to this portal's
      catalog is beside the point — the person came from that system. #}
-  {% if bootstrap || sso_client.is_none() %}
-  <div class="admin-login-footer admin-login-footer--end">
+  {% if bootstrap || sso_client.is_none() || show_forgot_password || show_request_access %}
+  <div class="admin-login-footer admin-login-footer--end" style="flex-wrap:wrap;gap:10px">
     {% if bootstrap %}
       <a href="{{ base }}/admin/login{% if next != "" %}?next={{ next_encoded }}{% endif %}">{{ self.t("admin-login-use-password") }}</a>
+    {% endif %}
+    {% if show_forgot_password %}
+      <a href="{{ base }}/admin/forgot-password">{{ self.t("admin-login-forgot-password") }}</a>
+    {% endif %}
+    {% if show_request_access %}
+      <a href="{{ base }}/request-access">{{ self.t("admin-login-request-access") }}</a>
     {% endif %}
     {% if sso_client.is_none() %}
       <a href="{{ base }}/">{{ self.t("admin-login-back-portal") }}</a>
@@ -141,5 +157,26 @@
   {% endif %}
 </form>
 
+<script>
+(function () {
+  document.querySelectorAll('[data-pw-toggle]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var wrap = btn.closest('.pw-input-wrap');
+      if (!wrap) return;
+      var input = wrap.querySelector('input');
+      if (!input) return;
+      var showing = input.type === 'text';
+      input.type = showing ? 'password' : 'text';
+      btn.setAttribute('aria-pressed', showing ? 'false' : 'true');
+      btn.setAttribute('aria-label', showing ? btn.dataset.labelShow : btn.dataset.labelHide);
+      var icon = btn.querySelector('i');
+      if (icon) {
+        icon.classList.toggle('ti-eye', showing);
+        icon.classList.toggle('ti-eye-off', !showing);
+      }
+    });
+  });
+})();
+</script>
 </body>
 </html>

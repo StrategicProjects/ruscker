@@ -14,6 +14,21 @@ use chrono::Utc;
 /// alert delivery is off.
 pub const ALERT_WEBHOOK_URL: &str = "alert.webhook-url";
 
+/// SMTP & self-service e-mail settings (configured in `/admin/system`).
+pub const SMTP_ENABLED: &str = "smtp.enabled";
+pub const SMTP_HOST: &str = "smtp.host";
+pub const SMTP_PORT: &str = "smtp.port";
+pub const SMTP_TLS: &str = "smtp.tls";
+pub const SMTP_FROM: &str = "smtp.from";
+pub const SMTP_USERNAME: &str = "smtp.username";
+/// Base64(nonce_12 || aes_gcm_ciphertext) encrypted with `RUSCKER_MASTER_KEY`.
+pub const SMTP_PASSWORD_ENC: &str = "smtp.password_enc";
+pub const SMTP_PUBLIC_URL: &str = "smtp.public_url";
+/// Optional custom notice appended to welcome e-mails (e.g. 2FA instructions).
+pub const SMTP_WELCOME_NOTICE: &str = "smtp.welcome_notice";
+/// Public access-request form toggle (`"true"` | `"false"`).
+pub const ACCESS_REQUESTS_ENABLED: &str = "access_requests.enabled";
+
 /// Read one setting. `Ok(None)` when the key was never set.
 pub async fn get(db: &ConfigDb, key: &str) -> Result<Option<String>> {
     let row: Option<(String,)> = match db {

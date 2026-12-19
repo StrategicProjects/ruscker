@@ -169,6 +169,7 @@ pub async fn open_memory() -> Result<SqlitePool> {
     Ok(pool)
 }
 
+pub mod access_requests;
 pub mod audit;
 pub mod builtin_logos;
 pub mod credentials;
@@ -182,6 +183,7 @@ pub mod mfa_grants;
 pub mod oidc_clients;
 pub mod oidc_codes;
 pub mod oidc_keys;
+pub mod password_resets;
 pub mod ruscker_images;
 pub mod schedules;
 pub mod settings;

@@ -38,6 +38,23 @@ Sessions are opaque server-side ids in an `HttpOnly`, `SameSite=Strict`
 cookie, valid for 24 hours; logging out, a password reset, a role change
 or deleting the account ends them.
 
+### Password recovery and access requests
+
+When outbound e-mail (SMTP) is enabled under **System** (`/admin/system`):
+
+- `/admin/login` offers **Forgot password** (`/admin/forgot-password`), which
+  sends a single-use, 30-minute reset link to the account's e-mail address.
+  Resetting the password revokes active sessions and trusted 2FA devices.
+- Creating a user in **Users** with an e-mail address sends a welcome e-mail
+  with the username, initial password, links to every app the account can
+  access, and the optional notice configured under **System** (for example,
+  2FA enrolment instructions).
+
+When the public access-request form is enabled under **System**, visitors can
+submit `/request-access` (and signed-in users can request additional groups at
+`/account/access-request`). Admins and group-scoped Editors review pending
+requests under **Requests** (`/admin/access-requests`).
+
 ### Two-step verification
 
 Users enrol an authenticator app once, under **Account → 2FA**, and get

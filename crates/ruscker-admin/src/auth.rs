@@ -68,7 +68,7 @@ impl Role {
             // Viewer is NOT an admin-panel operator (#857) — it's the portal's
             // authenticated-end-user role (group-based card visibility,
             // #155), so it reaches NO admin section.
-            "dashboard" | "specs" | "images" | "users" | "groups" => *self >= Role::Editor,
+            "dashboard" | "specs" | "images" | "users" | "groups" | "access-requests" => *self >= Role::Editor,
             // Everything else — credentials, landing, logs, disk, audit,
             // system, schedules — is admin-only.
             _ => *self == Role::Admin,

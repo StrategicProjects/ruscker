@@ -49,7 +49,19 @@ for what to do when someone is stuck, and
 Appearance → **Sign-in page** picks one of three layouts: **Card** (the
 form in a centred card), **Split** (the form beside a panel with the
 portal's brand and an optional image from the Media library; the panel
-is hidden on narrow screens) and **Minimal** (the form alone).
+is hidden on narrow screens) and **Minimal** (the form alone). Password
+fields on the sign-in and password-reset screens include a visibility
+toggle button.
+
+### Outbound e-mail (SMTP) and access requests
+
+Under **System** (`/admin/system`, Admin-only), you can configure outbound
+SMTP (host, port, TLS mode, sender, username, password encrypted with
+`RUSCKER_MASTER_KEY`, public portal URL, and an optional welcome notice
+appended to new-user e-mails) and send a test e-mail. You can also enable
+the public `/request-access` form; pending requests are reviewed under
+**Requests** (`/admin/access-requests`) globally by Admins or within
+group scope by Editors.
 
 The top-right account cluster has the same **language** (pt-BR / en-US /
 es-ES / fr-FR) and **theme** (light / dark / auto) pickers as the public

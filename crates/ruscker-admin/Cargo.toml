@@ -116,6 +116,9 @@ ring = { workspace = true }
 # Async trait for the SessionStore seam (in-memory now, Postgres in HA)
 async-trait = { workspace = true }
 
+# Outbound SMTP
+lettre = { workspace = true }
+
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 insta = { workspace = true }

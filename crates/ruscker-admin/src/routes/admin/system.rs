@@ -25,6 +25,8 @@ pub fn routes() -> Router<AppState> {
         .route("/admin/system", get(index))
         .route("/admin/system/alerts", post(save_alerts))
         .route("/admin/system/alerts/test", post(test_alert))
+        .route("/admin/system/smtp", post(save_smtp))
+        .route("/admin/system/smtp/test", post(test_smtp))
 }
 
 #[derive(Template)]
@@ -64,8 +66,21 @@ struct SystemPage<'a> {
     draining: bool,
     /// Alert webhook URL from the settings table (#930); empty = off.
     webhook_url: String,
+    /// SMTP & self-service access settings.
+    smtp_enabled: bool,
+    smtp_host: String,
+    smtp_port: u16,
+    smtp_tls: &'static str,
+    smtp_from: String,
+    smtp_username: String,
+    smtp_has_password: bool,
+    smtp_public_url: String,
+    smtp_welcome_notice: String,
+    access_requests_enabled: bool,
+    master_key_configured: bool,
     /// "" | "alerts-saved" | "alerts-bad-url" | "alerts-test" |
-    /// "alerts-no-url"
+    /// "alerts-no-url" | "smtp-saved" | "smtp-bad-url" | "smtp-bad-port" |
+    /// "smtp-no-key" | "smtp-test-ok" | "smtp-test-fail" | "smtp-disabled"
     flash: &'static str,
 }
 
@@ -130,11 +145,32 @@ async fn index(
             .unwrap_or_default(),
         None => String::new(),
     };
+    let smtp_cfg = match state.db.as_ref() {
+        Some(db) => crate::mailer::load_config(db, &state.master_key)
+            .await
+            .unwrap_or_default(),
+        None => crate::mailer::SmtpConfig::default(),
+    };
+    let access_requests_enabled = match state.db.as_ref() {
+        Some(db) => crate::db::settings::get(db, crate::db::settings::ACCESS_REQUESTS_ENABLED)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "true"),
+        None => false,
+    };
     let flash = match q.flash.as_deref() {
         Some("alerts-saved") => "alerts-saved",
         Some("alerts-bad-url") => "alerts-bad-url",
         Some("alerts-test") => "alerts-test",
         Some("alerts-no-url") => "alerts-no-url",
+        Some("smtp-saved") => "smtp-saved",
+        Some("smtp-bad-url") => "smtp-bad-url",
+        Some("smtp-bad-port") => "smtp-bad-port",
+        Some("smtp-no-key") => "smtp-no-key",
+        Some("smtp-test-ok") => "smtp-test-ok",
+        Some("smtp-test-fail") => "smtp-test-fail",
+        Some("smtp-disabled") => "smtp-disabled",
         _ => "",
     };
 
@@ -164,6 +200,17 @@ async fn index(
             .draining
             .load(std::sync::atomic::Ordering::Relaxed),
         webhook_url,
+        smtp_enabled: smtp_cfg.enabled,
+        smtp_host: smtp_cfg.host,
+        smtp_port: smtp_cfg.port,
+        smtp_tls: smtp_cfg.tls.as_str(),
+        smtp_from: smtp_cfg.from,
+        smtp_username: smtp_cfg.username,
+        smtp_has_password: smtp_cfg.has_password,
+        smtp_public_url: smtp_cfg.public_url,
+        smtp_welcome_notice: smtp_cfg.welcome_notice,
+        access_requests_enabled,
+        master_key_configured: state.master_key.is_configured(),
         flash,
     };
     super::render(&page).into_response()
@@ -229,6 +276,166 @@ async fn test_alert(
         message: format!("test alert sent by {}", admin.actor()),
     });
     Redirect::to("/admin/system?flash=alerts-test").into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct SmtpForm {
+    #[serde(default)]
+    smtp_enabled: Option<String>,
+    #[serde(default)]
+    smtp_host: String,
+    #[serde(default)]
+    smtp_port: String,
+    #[serde(default)]
+    smtp_tls: String,
+    #[serde(default)]
+    smtp_from: String,
+    #[serde(default)]
+    smtp_username: String,
+    #[serde(default)]
+    smtp_password: String,
+    #[serde(default)]
+    smtp_clear_password: Option<String>,
+    #[serde(default)]
+    smtp_public_url: String,
+    #[serde(default)]
+    smtp_welcome_notice: String,
+    #[serde(default)]
+    access_requests_enabled: Option<String>,
+}
+
+async fn save_smtp(
+    admin: RequireAdmin,
+    State(state): State<AppState>,
+    Form(form): Form<SmtpForm>,
+) -> Response {
+    let Some(db) = state.db.as_ref() else {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
+    };
+    let port_str = form.smtp_port.trim();
+    let port: u16 = if port_str.is_empty() {
+        587
+    } else {
+        match port_str.parse::<u16>() {
+            Ok(p) if p > 0 => p,
+            _ => return Redirect::to("/admin/system?flash=smtp-bad-port").into_response(),
+        }
+    };
+    let public_url = form.smtp_public_url.trim().trim_end_matches('/');
+    if !crate::mailer::is_valid_public_url(public_url, &state.base_path) {
+        return Redirect::to("/admin/system?flash=smtp-bad-url").into_response();
+    }
+
+    let actor = Some(admin.actor());
+    let enabled = if form.smtp_enabled.is_some() { "true" } else { "false" };
+    let access_req = if form.access_requests_enabled.is_some() {
+        "true"
+    } else {
+        "false"
+    };
+    let tls = crate::mailer::SmtpTls::parse(&form.smtp_tls).as_str();
+
+    if !form.smtp_password.is_empty() && !state.master_key.is_configured() {
+        return Redirect::to("/admin/system?flash=smtp-no-key").into_response();
+    }
+
+    let pairs = [
+        (crate::db::settings::SMTP_ENABLED, enabled.to_string()),
+        (crate::db::settings::SMTP_HOST, form.smtp_host.trim().to_string()),
+        (crate::db::settings::SMTP_PORT, port.to_string()),
+        (crate::db::settings::SMTP_TLS, tls.to_string()),
+        (crate::db::settings::SMTP_FROM, form.smtp_from.trim().to_string()),
+        (crate::db::settings::SMTP_USERNAME, form.smtp_username.trim().to_string()),
+        (crate::db::settings::SMTP_PUBLIC_URL, public_url.to_string()),
+        (
+            crate::db::settings::SMTP_WELCOME_NOTICE,
+            form.smtp_welcome_notice.trim().to_string(),
+        ),
+        (crate::db::settings::ACCESS_REQUESTS_ENABLED, access_req.to_string()),
+    ];
+    for (k, v) in pairs {
+        if let Err(e) = crate::db::settings::set(db, k, &v, actor).await {
+            tracing::error!(key = k, error = ?e, "save smtp setting failed");
+            return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+        }
+    }
+
+    if form.smtp_clear_password.is_some() {
+        if let Err(e) = crate::db::settings::set(
+            db,
+            crate::db::settings::SMTP_PASSWORD_ENC,
+            "",
+            actor,
+        )
+        .await
+        {
+            tracing::error!(error = ?e, "clear smtp password failed");
+            return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+        }
+    } else if !form.smtp_password.is_empty() {
+        let enc = match crate::mailer::encrypt_secret(&state.master_key, &form.smtp_password) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!(error = ?e, "encrypt smtp password failed");
+                return Redirect::to("/admin/system?flash=smtp-no-key").into_response();
+            }
+        };
+        if let Err(e) = crate::db::settings::set(
+            db,
+            crate::db::settings::SMTP_PASSWORD_ENC,
+            &enc,
+            actor,
+        )
+        .await
+        {
+            tracing::error!(error = ?e, "save smtp password failed");
+            return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+        }
+    }
+
+    Redirect::to("/admin/system?flash=smtp-saved").into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct SmtpTestForm {
+    #[serde(default)]
+    test_to: String,
+}
+
+async fn test_smtp(
+    admin: RequireAdmin,
+    State(state): State<AppState>,
+    Form(form): Form<SmtpTestForm>,
+) -> Response {
+    let Some(db) = state.db.as_ref() else {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
+    };
+    let cfg = match crate::mailer::load_config(db, &state.master_key).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = ?e, "load smtp config for test failed");
+            return Redirect::to("/admin/system?flash=smtp-test-fail").into_response();
+        }
+    };
+    if !cfg.enabled || cfg.host.trim().is_empty() || cfg.from.trim().is_empty() {
+        return Redirect::to("/admin/system?flash=smtp-disabled").into_response();
+    }
+    let to = form.test_to.trim();
+    if to.is_empty() {
+        return Redirect::to("/admin/system?flash=smtp-test-fail").into_response();
+    }
+    let msg = crate::mailer::MailMessage {
+        to: to.to_string(),
+        subject: format!("Ruscker SMTP test ({})", admin.actor()),
+        body: "This is a test e-mail sent from Ruscker Admin (/admin/system).".to_string(),
+    };
+    match crate::mailer::send_now(&cfg, &msg).await {
+        Ok(()) => Redirect::to("/admin/system?flash=smtp-test-ok").into_response(),
+        Err(e) => {
+            tracing::warn!(error = ?e, "smtp test send failed");
+            Redirect::to("/admin/system?flash=smtp-test-fail").into_response()
+        }
+    }
 }
 
 #[cfg(test)]

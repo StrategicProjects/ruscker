@@ -248,6 +248,38 @@ pub async fn has_pending_for_email(db: &ConfigDb, email: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
+/// How many requests wait for review, in total (one cheap count).
+pub async fn count_pending_total(db: &ConfigDb) -> Result<i64> {
+    const SQL: &str = "SELECT COUNT(*) FROM access_requests WHERE status = 'pending'";
+    let (n,): (i64,) = match db {
+        ConfigDb::Sqlite(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
+        ConfigDb::Postgres(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
+    }
+    .context("count pending requests")?;
+    Ok(n)
+}
+
+/// Whether this ACCOUNT (by id, not by name) already has a request waiting.
+pub async fn has_pending_for_account(db: &ConfigDb, user_id: &str) -> Result<bool> {
+    let (n,): (i64,) = match db {
+        ConfigDb::Sqlite(pool) => sqlx::query_as(
+            "SELECT COUNT(*) FROM access_requests WHERE user_id = ? AND status = 'pending'",
+        )
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .context("count pending requests by account (sqlite)")?,
+        ConfigDb::Postgres(pool) => sqlx::query_as(
+            "SELECT COUNT(*) FROM access_requests WHERE user_id = $1 AND status = 'pending'",
+        )
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .context("count pending requests by account (postgres)")?,
+    };
+    Ok(n > 0)
+}
+
 /// Undo an approval that `actor` claimed but could not carry out (the
 /// account could not be created or changed): the request goes back to the
 /// queue. Only the reviewer's own, still-approved claim is undone.
@@ -276,6 +308,17 @@ pub async fn reopen(db: &ConfigDb, id: &str, actor: &str) -> Result<bool> {
         .context("reopen access request (postgres)")?
         .rows_affected(),
     };
+    if n == 1 {
+        // The approval's audit row stays; this one says it was undone.
+        crate::db::audit::record(
+            db,
+            actor,
+            "access_request.reopen",
+            &format!("access_request:{id}"),
+            None,
+        )
+        .await?;
+    }
     Ok(n == 1)
 }
 

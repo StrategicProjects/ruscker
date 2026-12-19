@@ -10,12 +10,11 @@
   </div>
 </div>
 
-{% if flash == "scope-groups" || flash == "exists" || flash == "email-exists" || flash == "no-mail" || flash == "stale" %}
+{% if flash == "scope-groups" || flash == "exists" || flash == "email-exists" || flash == "stale" %}
   <div class="admin-login-error mb-3" role="alert">
     <i class="ti ti-alert-circle" aria-hidden="true"></i>
     {% if flash == "scope-groups" %}{{ self.t("admin-req-flash-scope-groups") }}
     {% else if flash == "exists" %}{{ self.t("admin-req-flash-exists") }}
-    {% else if flash == "no-mail" %}{{ self.t("admin-req-flash-no-mail") }}
     {% else if flash == "email-exists" %}{{ self.t("admin-req-flash-email-exists") }}
     {% else %}{{ self.t("admin-req-flash-stale") }}{% endif %}
   </div>
@@ -24,6 +23,25 @@
     <i class="ti ti-check" aria-hidden="true"></i>
     {% if flash == "approved" %}{{ self.t("admin-req-flash-approved") }}
     {% else %}{{ self.t("admin-req-flash-rejected") }}{% endif %}
+  </div>
+{% endif %}
+
+{% if let Some(acct) = new_account %}
+  {# One-time notice: the first password of the account just created. It is
+     in this response only — reloading the page loses it. #}
+  <div class="mb-3" role="status" data-keep
+       style="background:var(--surface);border:0.5px solid var(--border);border-radius:12px;padding:14px;max-width:680px">
+    <div class="text-sm font-medium">
+      <i class="ti ti-key" aria-hidden="true"></i>
+      {{ self.t("admin-req-new-account-title") }}
+    </div>
+    <p class="text-xs text-[color:var(--text-muted)] mt-1">
+      {% if acct.mailed %}{{ self.t("admin-req-new-account-mailed") }}{% else %}{{ self.t("admin-req-new-account-not-mailed") }}{% endif %}
+    </p>
+    <div class="dash-mono text-sm mt-2" style="display:grid;grid-template-columns:auto 1fr;gap:4px 12px;user-select:all">
+      <span class="text-[color:var(--text-muted)]">{{ self.t("admin-req-new-account-username") }}</span><span>{{ acct.username }}</span>
+      <span class="text-[color:var(--text-muted)]">{{ self.t("admin-req-new-account-password") }}</span><span>{{ acct.password }}</span>
+    </div>
   </div>
 {% endif %}
 

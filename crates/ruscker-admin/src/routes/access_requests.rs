@@ -189,15 +189,14 @@ async fn public_submit(
     let client = crate::activity::ClientInfo::from_request(&state, &headers, peer.0.as_ref());
     let address = crate::activity::address_bucket(client.ip.as_deref());
     let throttle_key = format!("__request_access__:{username}");
-    let over_queue = db::access_requests::count_pending(db, None)
-        .await
-        .map_or(true, |n| n >= MAX_PENDING_REQUESTS);
     let refused = match state.login_limiter.begin(&throttle_key, &address) {
         Err(wait) => Some(wait),
-        // The form is open to anyone: past this many unreviewed requests it
-        // stops storing new ones until reviewers catch up.
-        Ok(_) if over_queue => Some(std::time::Duration::from_secs(600)),
-        Ok(_) => None,
+        // Admitted. The form is open to anyone: past this many unreviewed
+        // requests it stops storing new ones until reviewers catch up.
+        Ok(_) => db::access_requests::count_pending_total(db)
+            .await
+            .map_or(true, |n| n >= MAX_PENDING_REQUESTS)
+            .then_some(std::time::Duration::from_secs(600)),
     };
     if let Some(wait) = refused {
         let mut resp = render_page(false, "too-many", StatusCode::TOO_MANY_REQUESTS).await;
@@ -335,10 +334,14 @@ async fn account_submit(
     }
     // One open request per account: a second one changes nothing for the
     // reviewer and only grows the queue.
-    let already_pending = db::access_requests::has_pending_for_username(db, &user.username)
+    let already_pending = db::access_requests::has_pending_for_account(db, &user.id)
         .await
         .unwrap_or(false);
-    let groups = db::users::parse_groups(&form.groups);
+    let groups = if form.groups.chars().count() > 500 {
+        Vec::new()
+    } else {
+        db::users::parse_groups(&form.groups)
+    };
     let justification = form.justification.trim();
     let error = if groups.is_empty() {
         "bad-groups"

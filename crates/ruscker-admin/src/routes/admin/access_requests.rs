@@ -42,6 +42,16 @@ struct AccessRequestsPage<'a> {
     pending_count: i64,
     total_count: i64,
     flash: &'static str,
+    /// Set only on the response to an approval that created an account:
+    /// its username and first password, shown ONCE to the reviewer (the
+    /// server keeps only the hash). Whether it also went out by e-mail.
+    new_account: Option<NewAccount>,
+}
+
+struct NewAccount {
+    username: String,
+    password: String,
+    mailed: bool,
 }
 
 impl AccessRequestsPage<'_> {
@@ -73,6 +83,27 @@ async fn index(
     theme: Theme,
     Query(q): Query<ListQuery>,
 ) -> Response {
+    let flash = match q.flash.as_deref() {
+        Some("approved") => "approved",
+        Some("rejected") => "rejected",
+        Some("scope-groups") => "scope-groups",
+        Some("exists") => "exists",
+        Some("email-exists") => "email-exists",
+        Some("stale") => "stale",
+        _ => "",
+    };
+    render_queue(&scope, &state, loc, theme, flash, None).await
+}
+
+/// The queue page. `new_account` is the one-time notice of an approval.
+async fn render_queue(
+    scope: &EditorScope,
+    state: &AppState,
+    loc: Locale,
+    theme: Theme,
+    flash: &'static str,
+    new_account: Option<NewAccount>,
+) -> Response {
     let Some(db) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
@@ -84,22 +115,24 @@ async fn index(
             return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
         }
     };
+    // An Editor sees exactly the requests they may act on — the same rule
+    // the two actions apply — never a row that would then answer 404.
+    let requests = if scope.unscoped {
+        requests
+    } else {
+        let mut mine = Vec::with_capacity(requests.len());
+        for r in requests {
+            if editor_may_review(scope, db, &r).await {
+                mine.push(r);
+            }
+        }
+        mine
+    };
     let pending_count = requests
         .iter()
         .filter(|r| r.status == db::access_requests::RequestStatus::Pending)
         .count() as i64;
     let total_count = requests.len() as i64;
-    let flash = match q.flash.as_deref() {
-        Some("approved") => "approved",
-        Some("rejected") => "rejected",
-        Some("scope-groups") => "scope-groups",
-        Some("exists") => "exists",
-        Some("email-exists") => "email-exists",
-        Some("no-mail") => "no-mail",
-        Some("stale") => "stale",
-        _ => "",
-    };
-
     let page = AccessRequestsPage {
         locale: loc,
         theme,
@@ -112,8 +145,17 @@ async fn index(
         pending_count,
         total_count,
         flash,
+        new_account,
     };
-    super::render(&page)
+    let mut resp = super::render(&page);
+    if page.new_account.is_some() {
+        // The page carries a password: never cached, never stored.
+        resp.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+    }
+    resp
 }
 
 #[derive(Debug, Deserialize)]
@@ -184,6 +226,7 @@ async fn approve(
     scope: EditorScope,
     State(state): State<AppState>,
     loc: Locale,
+    theme: Theme,
     Path(id): Path<String>,
     Form(form): Form<ReviewForm>,
 ) -> Response {
@@ -205,6 +248,11 @@ async fn approve(
     } else {
         db::users::parse_groups(&form.groups)
     };
+    // A delegated approval always grants at least one of the Editor's
+    // groups (an empty list would pass the "all inside my scope" test).
+    if !scope.unscoped && approved_groups.is_empty() {
+        return Redirect::to("/admin/access-requests?flash=scope-groups").into_response();
+    }
     if !scope.may_assign_groups(&approved_groups) {
         return Redirect::to("/admin/access-requests?flash=scope-groups").into_response();
     }
@@ -231,14 +279,11 @@ async fn approve(
                     }
                 }
             }
-            // The initial password only ever reaches the person by e-mail:
-            // without working e-mail the account would be unusable.
-            let Some(to_email) = email.as_deref() else {
-                return Redirect::to("/admin/access-requests?flash=no-mail").into_response();
-            };
-            if !crate::mailer::is_enabled(db).await {
-                return Redirect::to("/admin/access-requests?flash=no-mail").into_response();
-            }
+            // The first password is generated here and shown ONCE to the
+            // reviewer on the page that answers this request; it also goes
+            // out by e-mail when e-mail is working and the request has an
+            // address. Either way the account must change it at first sign-in.
+            let mailed = email.is_some() && crate::mailer::is_enabled(db).await;
             let Some(initial_password) = generate_policy_password() else {
                 return (StatusCode::INTERNAL_SERVER_ERROR, "random source failed").into_response();
             };
@@ -252,7 +297,7 @@ async fn approve(
             };
             let profile = db::users::ProfileInput {
                 setor: req.setor.as_deref(),
-                email: Some(to_email),
+                email: email.as_deref(),
                 celular: req.celular.as_deref(),
             };
             if let Err(e) = db::users::create_with_profile(
@@ -269,21 +314,33 @@ async fn approve(
             {
                 tracing::warn!(error = ?e, username = %req.username, "approve access request create user failed");
                 // Could not create the account: back to the queue.
-                let _ = db::access_requests::reopen(db, &id, scope.actor()).await;
+                if !matches!(db::access_requests::reopen(db, &id, scope.actor()).await, Ok(true)) {
+                    tracing::error!(request = %id, "could not reopen an approval that was not carried out");
+                }
                 return Redirect::to("/admin/access-requests?flash=exists").into_response();
             }
 
             state.invalidate_identity_cache();
-            crate::routes::recovery::send_welcome_email(
-                &state,
-                loc,
-                &req.username,
-                &initial_password,
-                Role::Viewer,
-                &approved_groups,
-                to_email,
-            )
-            .await;
+            if let (true, Some(to_email)) = (mailed, email.as_deref()) {
+                crate::routes::recovery::send_welcome_email(
+                    &state,
+                    loc,
+                    &req.username,
+                    &initial_password,
+                    Role::Viewer,
+                    &approved_groups,
+                    to_email,
+                )
+                .await;
+            }
+            // Answer with the page itself (no redirect): the password exists
+            // only in this response.
+            let notice = NewAccount {
+                username: req.username.clone(),
+                password: initial_password,
+                mailed,
+            };
+            return render_queue(&scope, &state, loc, theme, "approved", Some(notice)).await;
         }
         db::access_requests::RequestKind::GroupAccess => {
             // The request is for ONE account, by its id. If that account
@@ -324,7 +381,9 @@ async fn approve(
             .await
             {
                 tracing::warn!(error = ?e, username = %user.username, "approve group access failed");
-                let _ = db::access_requests::reopen(db, &id, scope.actor()).await;
+                if !matches!(db::access_requests::reopen(db, &id, scope.actor()).await, Ok(true)) {
+                    tracing::error!(request = %id, "could not reopen an approval that was not carried out");
+                }
                 return Redirect::to("/admin/access-requests?flash=stale").into_response();
             }
             state.invalidate_identity_cache();

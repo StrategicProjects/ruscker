@@ -255,11 +255,19 @@ pub async fn consume_and_set_password(
             let changed = sqlx::query(
                 "UPDATE users
                     SET password_hash = ?, must_change_password = 0, auth_epoch = auth_epoch + 1, updated_at = ?
-                  WHERE id = ?",
+                  WHERE id = ?
+                    -- Still the account the link was issued for, checked by
+                    -- the write itself (not only by the read above).
+                    AND EXISTS (SELECT 1 FROM password_reset_tokens t
+                                 WHERE t.token_hash = ?
+                                   AND t.user_id = users.id
+                                   AND t.auth_epoch = users.auth_epoch
+                                   AND COALESCE(t.email, '') = COALESCE(users.email, ''))",
             )
             .bind(new_password_hash)
             .bind(now)
             .bind(&user_id)
+            .bind(&token_hash)
             .execute(&mut *tx)
             .await
             .context("update user password (sqlite)")?
@@ -305,6 +313,19 @@ pub async fn consume_and_set_password(
         }
         ConfigDb::Postgres(pool) => {
             let mut tx = pool.begin().await.context("begin reset tx (postgres)")?;
+            // Lock ORDER: the ACCOUNT row first, then tokens. Two links of
+            // one account redeemed at once then queue on the account, and
+            // the one that waits finds its link already closed — instead of
+            // each holding its own token and deadlocking on the other's.
+            sqlx::query(
+                "SELECT id FROM users
+                  WHERE id = (SELECT user_id FROM password_reset_tokens WHERE token_hash = $1)
+                    FOR UPDATE",
+            )
+            .bind(&token_hash)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("lock account for reset (postgres)")?;
             let row: Option<(String, String, Option<String>, String)> = sqlx::query_as(
                 "SELECT u.id, u.username, u.email, t.purpose
                    FROM password_reset_tokens t
@@ -312,7 +333,7 @@ pub async fn consume_and_set_password(
                   WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > $2
                     AND u.auth_epoch = t.auth_epoch
                     AND COALESCE(u.email, '') = COALESCE(t.email, '')
-                  FOR UPDATE OF t",
+                  FOR UPDATE OF t, u",
             )
             .bind(&token_hash)
             .bind(now)
@@ -344,11 +365,19 @@ pub async fn consume_and_set_password(
             let changed = sqlx::query(
                 "UPDATE users
                     SET password_hash = $1, must_change_password = FALSE, auth_epoch = auth_epoch + 1, updated_at = $2
-                  WHERE id = $3",
+                  WHERE id = $3
+                    -- Still the account the link was issued for, checked by
+                    -- the write itself (not only by the read above).
+                    AND EXISTS (SELECT 1 FROM password_reset_tokens t
+                                 WHERE t.token_hash = $4
+                                   AND t.user_id = users.id
+                                   AND t.auth_epoch = users.auth_epoch
+                                   AND COALESCE(t.email, '') = COALESCE(users.email, ''))",
             )
             .bind(new_password_hash)
             .bind(now)
             .bind(&user_id)
+            .bind(&token_hash)
             .execute(&mut *tx)
             .await
             .context("update user password (postgres)")?
@@ -589,6 +618,22 @@ mod tests {
             .await
             .unwrap();
         assert!(consume_and_set_password(&db, &third, &hash).await.unwrap().is_none());
+
+        // Two different links of one account redeemed at the same moment:
+        // exactly one wins, the other is told "invalid" — no deadlock, no
+        // error — every time.
+        for round in 0..10 {
+            let name = format!("pgrace{round}");
+            let user = account(&db, &name, &format!("{name}@example.org")).await;
+            let a = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+            let b = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+            let (ra, rb) = tokio::join!(
+                consume_and_set_password(&db, &a, &hash),
+                consume_and_set_password(&db, &b, &hash),
+            );
+            let (ra, rb) = (ra.expect("no error for a"), rb.expect("no error for b"));
+            assert_eq!(ra.is_some() as u8 + rb.is_some() as u8, 1, "round {round}");
+        }
         sqlx::query("DELETE FROM users").execute(&pg).await.unwrap();
     }
 }

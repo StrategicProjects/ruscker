@@ -205,7 +205,7 @@ async fn forgot_submit(
     // e-mail, only match when there is a UNIQUE account with that e-mail.
     let target_user = resolve_unique_recovery_user(db, identifier).await;
     if let Some(user) = target_user {
-        if let Some(email) = user.email.as_deref().filter(|e| !e.trim().is_empty()) {
+        if user.email.as_deref().is_some_and(|e| !e.trim().is_empty()) {
             let recent = db::password_resets::has_recent_token(
                 db,
                 &user.id,
@@ -222,6 +222,18 @@ async fn forgot_submit(
                 )
                 .await
                 {
+                    // The recipient is the address the LINK is bound to, read
+                    // back through the link — not the one from the lookup
+                    // above, which may be a moment older. No match, no mail.
+                    let bound_to = db::password_resets::find_valid_by_token(db, &raw_token)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|info| info.email)
+                        .filter(|e| !e.trim().is_empty());
+                    let Some(email) = bound_to.as_deref() else {
+                        return forgot_sent_page(&state, loc, theme).await;
+                    };
                     let cfg = crate::mailer::load_config(db, &state.master_key)
                         .await
                         .unwrap_or_default();
@@ -246,7 +258,12 @@ async fn forgot_submit(
         }
     }
 
-    let brand = super::landing::portal_brand(&state, loc).await;
+    forgot_sent_page(&state, loc, theme).await
+}
+
+/// The one answer of a recovery request, whatever happened behind it.
+async fn forgot_sent_page(state: &AppState, loc: Locale, theme: Theme) -> Response {
+    let brand = super::landing::portal_brand(state, loc).await;
     let page = ForgotPasswordPage {
         locale: loc,
         theme,

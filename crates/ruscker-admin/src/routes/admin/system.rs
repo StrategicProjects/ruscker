@@ -335,6 +335,12 @@ async fn save_smtp(
     if form.smtp_enabled.is_some() && public_url.is_empty() {
         return Redirect::to("/admin/system?flash=smtp-bad-url").into_response();
     }
+    // …nor without a server and a sender.
+    if form.smtp_enabled.is_some()
+        && (form.smtp_host.trim().is_empty() || form.smtp_from.trim().is_empty())
+    {
+        return Redirect::to("/admin/system?flash=smtp-disabled").into_response();
+    }
     // The sender must be a plain mailbox the SMTP library can parse — find
     // out here, not at the first message.
     let from = form.smtp_from.trim();

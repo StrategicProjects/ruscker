@@ -296,11 +296,15 @@ pub async fn send_now(cfg: &SmtpConfig, msg: &MailMessage) -> Result<()> {
         .trim()
         .parse()
         .with_context(|| format!("invalid From mailbox `{}`", cfg.from))?;
-    let to_box: Mailbox = msg
+    // The recipient is a BARE address (`user@host`), never the mailbox
+    // grammar: `Name <a@b>`, or a list, typed into a form must not turn
+    // into a different recipient than the one that was validated.
+    let to_addr: lettre::Address = msg
         .to
         .trim()
         .parse()
-        .with_context(|| format!("invalid To mailbox `{}`", msg.to))?;
+        .with_context(|| format!("invalid recipient address `{}`", msg.to))?;
+    let to_box = Mailbox::new(None, to_addr);
 
     let email = Message::builder()
         .from(from_box)

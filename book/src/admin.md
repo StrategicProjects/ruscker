@@ -82,8 +82,11 @@ Notes on the SMTP settings:
   reason of a failed test is in the **Logs** tab.
 - The sender must be an address the relay is allowed to send for (SPF/DMARC of
   its domain); the same address is used in the envelope and in `From`.
-- A new account approved from a request gets its first password by e-mail
-  only, so approving one requires working e-mail and a valid, unused address.
+- Approving a new-account request generates the first password and shows it
+  **once** to the reviewer, on the page that answers the approval; it is also
+  e-mailed when e-mail is working and the request has an address. The account
+  must choose a new password at its first sign-in. The request's e-mail
+  address must be valid and not in use by another account.
 
 The top-right account cluster has the same **language** (pt-BR / en-US /
 es-ES / fr-FR) and **theme** (light / dark / auto) pickers as the public

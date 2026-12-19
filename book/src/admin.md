@@ -63,6 +63,28 @@ the public `/request-access` form; pending requests are reviewed under
 **Requests** (`/admin/access-requests`) globally by Admins or within
 group scope by Editors.
 
+Notes on the SMTP settings:
+
+- **Nothing is read from the environment or the YAML**: every value is typed
+  in this form and stored in the database; changes apply to the next message,
+  without a restart. The password is stored encrypted and never shown again.
+- **Public portal URL is required** to enable e-mail: the links inside the
+  messages are built from it, never from the request's `Host` header.
+- **STARTTLS** refuses to continue if the server does not offer TLS.
+  **Unencrypted** never sends a username/password to another machine.
+- **Accept an invalid server certificate** is off by default. Turn it on only
+  for a relay inside your own network whose certificate cannot be verified
+  (expired, or issued for another name): the connection stays encrypted, but
+  the server is no longer authenticated, so someone on the network path could
+  read the SMTP password and the messages.
+- **Send test e-mail** reports that the server *accepted* the message. A relay
+  can accept a message that is later held back, so check that it arrives. The
+  reason of a failed test is in the **Logs** tab.
+- The sender must be an address the relay is allowed to send for (SPF/DMARC of
+  its domain); the same address is used in the envelope and in `From`.
+- A new account approved from a request gets its first password by e-mail
+  only, so approving one requires working e-mail and a valid, unused address.
+
 The top-right account cluster has the same **language** (pt-BR / en-US /
 es-ES / fr-FR) and **theme** (light / dark / auto) pickers as the public
 portal, plus your current **access level** and account actions.

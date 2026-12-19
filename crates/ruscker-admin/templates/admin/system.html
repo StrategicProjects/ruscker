@@ -12,13 +12,14 @@
   </div>
 </div>
 
-{% if flash == "alerts-bad-url" || flash == "alerts-no-url" || flash == "smtp-bad-url" || flash == "smtp-bad-port" || flash == "smtp-no-key" || flash == "smtp-test-fail" || flash == "smtp-disabled" %}
+{% if flash == "alerts-bad-url" || flash == "alerts-no-url" || flash == "smtp-bad-url" || flash == "smtp-bad-port" || flash == "smtp-bad-from" || flash == "smtp-no-key" || flash == "smtp-test-fail" || flash == "smtp-disabled" %}
   <div class="admin-login-error mb-3" role="alert" style="max-width:680px">
     <i class="ti ti-alert-circle" aria-hidden="true"></i>
     {% if flash == "alerts-bad-url" %}{{ self.t("admin-system-alerts-flash-bad-url") }}
     {% else if flash == "alerts-no-url" %}{{ self.t("admin-system-alerts-flash-no-url") }}
     {% else if flash == "smtp-bad-url" %}{{ self.t("admin-system-smtp-flash-bad-url") }}
     {% else if flash == "smtp-bad-port" %}{{ self.t("admin-system-smtp-flash-bad-port") }}
+    {% else if flash == "smtp-bad-from" %}{{ self.t("admin-system-smtp-flash-bad-from") }}
     {% else if flash == "smtp-no-key" %}{{ self.t("admin-system-smtp-flash-no-key") }}
     {% else if flash == "smtp-disabled" %}{{ self.t("admin-system-smtp-flash-disabled") }}
     {% else %}{{ self.t("admin-system-smtp-flash-test-fail") }}{% endif %}
@@ -120,6 +121,11 @@
         </select>
       </label>
     </div>
+
+    <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--text-muted);cursor:pointer">
+      <input type="checkbox" name="smtp_accept_invalid_certs" value="1"{% if smtp_accept_invalid_certs %} checked{% endif %}>
+      <span>{{ self.t("admin-system-smtp-accept-invalid-certs") }}</span>
+    </label>
 
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
       <label class="admin-login-field">

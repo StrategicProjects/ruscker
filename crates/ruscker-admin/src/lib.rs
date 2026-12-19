@@ -1086,7 +1086,12 @@ async fn must_change_password_guard(
         && path != "/admin/account/password"
         && !path.starts_with("/admin/login")
         && !path.starts_with("/admin/logout")
-        && !path.starts_with("/admin/setup");
+        && !path.starts_with("/admin/setup")
+        // Password recovery is for someone who is NOT signed in; a stale or
+        // just-revoked session cookie must not bounce them to the sign-in
+        // page in the middle of it.
+        && path != "/admin/forgot-password"
+        && path != "/admin/reset-password";
     if gated {
         if let Some(pool) = state.db.as_ref() {
             // Cookies are populated by the outer CookieManagerLayer, so the

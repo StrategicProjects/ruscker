@@ -5,6 +5,11 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
     user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash  TEXT NOT NULL UNIQUE,
     purpose     TEXT NOT NULL,
+    -- The account's state when the link was issued. The link only works
+    -- while the account still has this sign-in generation and this e-mail:
+    -- a password change, a role change or a new address kills it.
+    auth_epoch  BIGINT NOT NULL,
+    email       TEXT,
     expires_at  TIMESTAMPTZ NOT NULL,
     used_at     TIMESTAMPTZ,
     created_at  TIMESTAMPTZ NOT NULL

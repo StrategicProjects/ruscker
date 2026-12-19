@@ -71,6 +71,7 @@ struct SystemPage<'a> {
     smtp_host: String,
     smtp_port: u16,
     smtp_tls: &'static str,
+    smtp_accept_invalid_certs: bool,
     smtp_from: String,
     smtp_username: String,
     smtp_has_password: bool,
@@ -167,6 +168,7 @@ async fn index(
         Some("smtp-saved") => "smtp-saved",
         Some("smtp-bad-url") => "smtp-bad-url",
         Some("smtp-bad-port") => "smtp-bad-port",
+        Some("smtp-bad-from") => "smtp-bad-from",
         Some("smtp-no-key") => "smtp-no-key",
         Some("smtp-test-ok") => "smtp-test-ok",
         Some("smtp-test-fail") => "smtp-test-fail",
@@ -204,6 +206,7 @@ async fn index(
         smtp_host: smtp_cfg.host,
         smtp_port: smtp_cfg.port,
         smtp_tls: smtp_cfg.tls.as_str(),
+        smtp_accept_invalid_certs: smtp_cfg.accept_invalid_certs,
         smtp_from: smtp_cfg.from,
         smtp_username: smtp_cfg.username,
         smtp_has_password: smtp_cfg.has_password,
@@ -289,6 +292,8 @@ struct SmtpForm {
     #[serde(default)]
     smtp_tls: String,
     #[serde(default)]
+    smtp_accept_invalid_certs: Option<String>,
+    #[serde(default)]
     smtp_from: String,
     #[serde(default)]
     smtp_username: String,
@@ -326,6 +331,17 @@ async fn save_smtp(
         return Redirect::to("/admin/system?flash=smtp-bad-url").into_response();
     }
 
+    // E-mail cannot be switched on without the address its links point to.
+    if form.smtp_enabled.is_some() && public_url.is_empty() {
+        return Redirect::to("/admin/system?flash=smtp-bad-url").into_response();
+    }
+    // The sender must be a plain mailbox the SMTP library can parse — find
+    // out here, not at the first message.
+    let from = form.smtp_from.trim();
+    if !from.is_empty() && from.parse::<lettre::message::Mailbox>().is_err() {
+        return Redirect::to("/admin/system?flash=smtp-bad-from").into_response();
+    }
+
     let actor = Some(admin.actor());
     let enabled = if form.smtp_enabled.is_some() { "true" } else { "false" };
     let access_req = if form.access_requests_enabled.is_some() {
@@ -344,6 +360,10 @@ async fn save_smtp(
         (crate::db::settings::SMTP_HOST, form.smtp_host.trim().to_string()),
         (crate::db::settings::SMTP_PORT, port.to_string()),
         (crate::db::settings::SMTP_TLS, tls.to_string()),
+        (
+            crate::db::settings::SMTP_TLS_ACCEPT_INVALID_CERTS,
+            form.smtp_accept_invalid_certs.is_some().to_string(),
+        ),
         (crate::db::settings::SMTP_FROM, form.smtp_from.trim().to_string()),
         (crate::db::settings::SMTP_USERNAME, form.smtp_username.trim().to_string()),
         (crate::db::settings::SMTP_PUBLIC_URL, public_url.to_string()),

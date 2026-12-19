@@ -11,6 +11,7 @@ use anyhow::{anyhow, Context, Result};
 use base64::Engine;
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -54,6 +55,13 @@ pub struct SmtpConfig {
     pub host: String,
     pub port: u16,
     pub tls: SmtpTls,
+    /// Accept a server certificate that does not verify (expired, issued
+    /// for another name, unknown issuer). Off by default: with it on, the
+    /// connection is still encrypted but the server is NOT authenticated,
+    /// so someone on the network path could read the SMTP password and the
+    /// messages. It exists because some internal relays present a
+    /// certificate that no client can verify.
+    pub accept_invalid_certs: bool,
     pub from: String,
     pub username: String,
     pub password: Zeroizing<String>,
@@ -69,6 +77,7 @@ impl Default for SmtpConfig {
             host: String::new(),
             port: 587,
             tls: SmtpTls::StartTls,
+            accept_invalid_certs: false,
             from: String::new(),
             username: String::new(),
             password: Zeroizing::new(String::new()),
@@ -199,6 +208,10 @@ pub async fn load_config(db: &ConfigDb, master_key: &MasterKey) -> Result<SmtpCo
         .as_deref()
         .map(SmtpTls::parse)
         .unwrap_or(SmtpTls::StartTls);
+    // Anything but the exact stored "true" keeps verification ON.
+    let accept_invalid_certs = settings::get(db, settings::SMTP_TLS_ACCEPT_INVALID_CERTS)
+        .await?
+        .is_some_and(|v| v == "true");
     let from = settings::get(db, settings::SMTP_FROM)
         .await?
         .unwrap_or_default();
@@ -232,6 +245,7 @@ pub async fn load_config(db: &ConfigDb, master_key: &MasterKey) -> Result<SmtpCo
         host,
         port,
         tls,
+        accept_invalid_certs,
         from,
         username,
         password,
@@ -260,7 +274,14 @@ pub async fn is_enabled(db: &ConfigDb) -> bool {
         .ok()
         .flatten()
         .is_some_and(|f| !f.trim().is_empty());
-    host_ok && from_ok
+    // Links in an e-mail must be absolute: without the public address a
+    // reset link would be a bare path nobody can open.
+    let url_ok = settings::get(db, settings::SMTP_PUBLIC_URL)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|u| !u.trim().is_empty());
+    host_ok && from_ok && url_ok
 }
 
 pub async fn send_now(cfg: &SmtpConfig, msg: &MailMessage) -> Result<()> {
@@ -288,17 +309,43 @@ pub async fn send_now(cfg: &SmtpConfig, msg: &MailMessage) -> Result<()> {
         .body(msg.body.clone())
         .context("build e-mail message")?;
 
-    let mut builder = match cfg.tls {
-        SmtpTls::StartTls => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(cfg.host.trim())
-            .context("configure SMTP STARTTLS relay")?,
-        SmtpTls::Tls => AsyncSmtpTransport::<Tokio1Executor>::relay(cfg.host.trim())
-            .context("configure SMTP TLS relay")?,
-        SmtpTls::None => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(cfg.host.trim()),
+    let host = cfg.host.trim();
+    let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
+        .port(cfg.port)
+        .timeout(Some(SEND_TIMEOUT));
+    if cfg.tls != SmtpTls::None {
+        // Certificate verification stays on unless the operator turned it
+        // off for this server in `/admin/system`.
+        let params = TlsParameters::builder(host.to_string())
+            // Two separate checks in the TLS library: the chain/expiry and
+            // the name. A relay with a certificate "for another name" needs
+            // both relaxed.
+            .dangerous_accept_invalid_certs(cfg.accept_invalid_certs)
+            .dangerous_accept_invalid_hostnames(cfg.accept_invalid_certs)
+            .build()
+            .context("configure SMTP TLS")?;
+        builder = builder.tls(match cfg.tls {
+            // STARTTLS is REQUIRED: if the server does not offer it the
+            // send fails instead of going on in clear text.
+            SmtpTls::StartTls => Tls::Required(params),
+            _ => Tls::Wrapper(params),
+        });
     }
-    .port(cfg.port)
-    .timeout(Some(SEND_TIMEOUT));
 
-    if !cfg.username.trim().is_empty() || !cfg.password.is_empty() {
+    // A password is stored but could not be read (wrong or missing
+    // RUSCKER_MASTER_KEY): fail here instead of trying to send without it.
+    if cfg.has_password && cfg.password.is_empty() {
+        return Err(anyhow!("the stored SMTP password cannot be decrypted"));
+    }
+    let wants_auth = !cfg.username.trim().is_empty() || !cfg.password.is_empty();
+    // Never send the SMTP password over an unencrypted connection to
+    // another machine.
+    if wants_auth && cfg.tls == SmtpTls::None && !is_loopback_host(host) {
+        return Err(anyhow!(
+            "refusing to send SMTP credentials without TLS; choose STARTTLS or TLS"
+        ));
+    }
+    if wants_auth {
         builder = builder.credentials(Credentials::new(
             cfg.username.trim().to_string(),
             cfg.password.to_string(),
@@ -308,6 +355,10 @@ pub async fn send_now(cfg: &SmtpConfig, msg: &MailMessage) -> Result<()> {
     let transport = builder.build();
     transport.send(email).await.context("send SMTP message")?;
     Ok(())
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
 }
 
 pub fn spawn(sink: &MailSink, db: ConfigDb, master_key: MasterKey) -> tokio::task::JoinHandle<()> {

@@ -18,6 +18,12 @@ use crate::mailer::MailMessage;
 use crate::theme::Theme;
 use crate::AppState;
 
+/// Unreviewed requests the public form may pile up before it refuses more.
+const MAX_PENDING_REQUESTS: i64 = 500;
+
+/// Longest free-text field accepted from the forms, in characters.
+const MAX_TEXT_CHARS: usize = 2000;
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/request-access", get(public_form).post(public_submit))
@@ -155,9 +161,45 @@ async fn public_submit(
         }
     };
 
+    let username = db::users::normalize_username(&form.username);
+    if !db::users::is_valid_username(&username) {
+        return render_page(false, "bad-username", StatusCode::BAD_REQUEST).await;
+    }
+    // Same normalization and validity rule as an account's e-mail.
+    let Some(email) = db::users::normalize_email(&form.email).filter(|e| db::users::is_valid_email(e))
+    else {
+        return render_page(false, "bad-email", StatusCode::BAD_REQUEST).await;
+    };
+    let email = email.as_str();
+    let justification = form.justification.trim();
+    if justification.is_empty()
+        || justification.chars().count() > MAX_TEXT_CHARS
+        || form.full_name.chars().count() > 200
+        || form.setor.chars().count() > 200
+        || form.groups.chars().count() > 500
+    {
+        return render_page(false, "bad-justification", StatusCode::BAD_REQUEST).await;
+    }
+
+    // Throttle per requested username and per address. The key carries the
+    // username on purpose: one key for the whole form would be ONE shared
+    // "account" in the sign-in throttle — thirty requests in ten minutes for
+    // the entire portal, and a growing delay for everybody behind the same
+    // office address.
     let client = crate::activity::ClientInfo::from_request(&state, &headers, peer.0.as_ref());
     let address = crate::activity::address_bucket(client.ip.as_deref());
-    if let Err(wait) = state.login_limiter.begin("__request_access__", &address) {
+    let throttle_key = format!("__request_access__:{username}");
+    let over_queue = db::access_requests::count_pending(db, None)
+        .await
+        .map_or(true, |n| n >= MAX_PENDING_REQUESTS);
+    let refused = match state.login_limiter.begin(&throttle_key, &address) {
+        Err(wait) => Some(wait),
+        // The form is open to anyone: past this many unreviewed requests it
+        // stops storing new ones until reviewers catch up.
+        Ok(_) if over_queue => Some(std::time::Duration::from_secs(600)),
+        Ok(_) => None,
+    };
+    if let Some(wait) = refused {
         let mut resp = render_page(false, "too-many", StatusCode::TOO_MANY_REQUESTS).await;
         if let Ok(v) = wait.as_secs().max(1).to_string().parse() {
             resp.headers_mut().insert(header::RETRY_AFTER, v);
@@ -165,27 +207,18 @@ async fn public_submit(
         return resp;
     }
 
-    let username = db::users::normalize_username(&form.username);
-    if !db::users::is_valid_username(&username) {
-        return render_page(false, "bad-username", StatusCode::BAD_REQUEST).await;
-    }
-    let email = form.email.trim();
-    if email.is_empty() || !email.contains('@') {
-        return render_page(false, "bad-email", StatusCode::BAD_REQUEST).await;
-    }
-    let justification = form.justification.trim();
-    if justification.is_empty() {
-        return render_page(false, "bad-justification", StatusCode::BAD_REQUEST).await;
-    }
-
     let groups = db::users::parse_groups(&form.groups);
 
     // Avoid enumerating existing usernames or pending requests: if already
     // taken/pending, still return the generic "submitted" confirmation.
     let exists_user = db::users::fetch(db, &username).await.ok().flatten().is_some();
+    // One open request per username AND per e-mail address: the receipt
+    // below goes to an address nobody has verified, so the form must not
+    // be a way to send someone the same message over and over.
     let exists_pending = db::access_requests::has_pending_for_username(db, &username)
         .await
-        .unwrap_or(false);
+        .unwrap_or(true)
+        || db::access_requests::has_pending_for_email(db, email).await.unwrap_or(true);
 
     if !exists_user && !exists_pending {
         if let Err(e) = db::access_requests::create(
@@ -231,6 +264,10 @@ async fn account_form(
     loc: Locale,
     theme: Theme,
 ) -> Response {
+    // Both request forms sit behind the same switch in System.
+    if !is_public_enabled(&state).await {
+        return (StatusCode::NOT_FOUND, "not enabled").into_response();
+    }
     let Some(username) = session.actor.clone() else {
         return (StatusCode::BAD_REQUEST, "break-glass token cannot request group access")
             .into_response();
@@ -277,25 +314,41 @@ async fn account_submit(
     let Some(db) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
+    // Both request forms sit behind the same switch in System.
+    if !is_public_enabled(&state).await {
+        return (StatusCode::NOT_FOUND, "not enabled").into_response();
+    }
     let Some(username) = session.actor.clone() else {
         return (StatusCode::BAD_REQUEST, "break-glass token cannot request group access")
             .into_response();
     };
+    // The account the SESSION belongs to — a username can be deleted and
+    // created again for someone else while a page sits open.
     let user = match db::users::fetch(db, &username).await {
-        Ok(Some(u)) => u,
+        Ok(Some(u)) if session.account_id.as_deref() == Some(u.id.as_str()) => u,
         _ => return (StatusCode::NOT_FOUND, "user not found").into_response(),
     };
+    // An account that still owes its first password change does that first
+    // (this page is outside `/admin/`, where the guard for it lives).
+    if user.must_change_password {
+        return axum::response::Redirect::to("/admin/account/password").into_response();
+    }
+    // One open request per account: a second one changes nothing for the
+    // reviewer and only grows the queue.
+    let already_pending = db::access_requests::has_pending_for_username(db, &user.username)
+        .await
+        .unwrap_or(false);
     let groups = db::users::parse_groups(&form.groups);
     let justification = form.justification.trim();
     let error = if groups.is_empty() {
         "bad-groups"
-    } else if justification.is_empty() {
+    } else if justification.is_empty() || justification.chars().count() > MAX_TEXT_CHARS {
         "bad-justification"
     } else {
         ""
     };
 
-    if error.is_empty() {
+    if error.is_empty() && !already_pending {
         if let Err(e) = db::access_requests::create(
             db,
             db::access_requests::NewAccessRequest {

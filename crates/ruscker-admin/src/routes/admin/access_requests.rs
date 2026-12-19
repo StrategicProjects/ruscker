@@ -94,6 +94,8 @@ async fn index(
         Some("rejected") => "rejected",
         Some("scope-groups") => "scope-groups",
         Some("exists") => "exists",
+        Some("email-exists") => "email-exists",
+        Some("no-mail") => "no-mail",
         Some("stale") => "stale",
         _ => "",
     };
@@ -122,7 +124,9 @@ struct ReviewForm {
     note: String,
 }
 
-fn generate_policy_password() -> String {
+/// A random initial password that satisfies the password policy. `None`
+/// when the system's random source fails — never a predictable fallback.
+fn generate_policy_password() -> Option<String> {
     const UPPER: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
     const LOWER: &[u8] = b"abcdefghijkmnopqrstuvwxyz";
     const DIGIT: &[u8] = b"23456789";
@@ -131,7 +135,7 @@ fn generate_policy_password() -> String {
 
     let rng = SystemRandom::new();
     let mut bytes = [0u8; 16];
-    let _ = rng.fill(&mut bytes);
+    rng.fill(&mut bytes).ok()?;
 
     let mut out = Vec::with_capacity(14);
     out.push(UPPER[bytes[0] as usize % UPPER.len()]);
@@ -141,7 +145,39 @@ fn generate_policy_password() -> String {
     for &b in &bytes[4..14] {
         out.push(ALL[b as usize % ALL.len()]);
     }
-    String::from_utf8(out).unwrap_or_else(|_| "RusckerTemp1!x".to_string())
+    String::from_utf8(out)
+        .ok()
+        .filter(|p| crate::auth::password_meets_policy(p))
+}
+
+/// Whether a scoped Editor may review this request at all (an Admin always
+/// may). The request must ask for one of the Editor's groups, and — when it
+/// is about an existing account — that account must not be an Admin nor the
+/// Editor's own: an Editor never changes an Admin, nor approves themself.
+async fn editor_may_review(
+    scope: &EditorScope,
+    db: &db::ConfigDb,
+    req: &db::access_requests::AccessRequestRow,
+) -> bool {
+    if scope.unscoped {
+        return true;
+    }
+    if !req.requested_groups.iter().any(|g| scope.groups.iter().any(|s| s == g)) {
+        return false;
+    }
+    if req.kind != db::access_requests::RequestKind::GroupAccess {
+        return true;
+    }
+    let Some(uid) = req.user_id.as_deref() else {
+        // The account is gone; nothing to protect, and approval refuses it.
+        return true;
+    };
+    match db::users::fetch_by_id(db, uid).await {
+        Ok(Some(user)) => user.role != Role::Admin && user.username != scope.actor(),
+        Ok(None) => true,
+        // Could not read the account: closed.
+        Err(_) => false,
+    }
 }
 
 async fn approve(
@@ -157,12 +193,7 @@ async fn approve(
     let Some(req) = db::access_requests::fetch(db, &id).await.ok().flatten() else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
-    if !scope.unscoped
-        && !req
-            .requested_groups
-            .iter()
-            .any(|g| scope.groups.iter().any(|s| s == g))
-    {
+    if !editor_may_review(&scope, db, &req).await {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     if req.status != db::access_requests::RequestStatus::Pending {
@@ -180,10 +211,48 @@ async fn approve(
 
     match req.kind {
         db::access_requests::RequestKind::NewAccount => {
-            let initial_password = generate_policy_password();
+            // The same rule as creating an account by hand: a new account
+            // never takes an e-mail that is invalid or already in use (the
+            // request came from an anonymous visitor who typed it freely).
+            let email = req.email.as_deref().and_then(db::users::normalize_email);
+            if let Some(email) = email.as_deref() {
+                if !db::users::is_valid_email(email) {
+                    return Redirect::to("/admin/access-requests?flash=email-exists").into_response();
+                }
+                match db::users::find_by_email(db, email, None).await {
+                    Ok(None) => {}
+                    Ok(Some(_)) => {
+                        return Redirect::to("/admin/access-requests?flash=email-exists")
+                            .into_response();
+                    }
+                    Err(e) => {
+                        tracing::error!(error = ?e, "e-mail lookup on approval failed");
+                        return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+                    }
+                }
+            }
+            // The initial password only ever reaches the person by e-mail:
+            // without working e-mail the account would be unusable.
+            let Some(to_email) = email.as_deref() else {
+                return Redirect::to("/admin/access-requests?flash=no-mail").into_response();
+            };
+            if !crate::mailer::is_enabled(db).await {
+                return Redirect::to("/admin/access-requests?flash=no-mail").into_response();
+            }
+            let Some(initial_password) = generate_policy_password() else {
+                return (StatusCode::INTERNAL_SERVER_ERROR, "random source failed").into_response();
+            };
+            // Claim the request FIRST: of two reviewers (or an approval and
+            // a rejection) exactly one gets past this line, so a rejected
+            // request can never end up with an account.
+            let Ok(true) =
+                db::access_requests::mark_approved(db, &id, scope.actor(), Some(&form.note)).await
+            else {
+                return Redirect::to("/admin/access-requests?flash=stale").into_response();
+            };
             let profile = db::users::ProfileInput {
                 setor: req.setor.as_deref(),
-                email: req.email.as_deref(),
+                email: Some(to_email),
                 celular: req.celular.as_deref(),
             };
             if let Err(e) = db::users::create_with_profile(
@@ -199,52 +268,65 @@ async fn approve(
             .await
             {
                 tracing::warn!(error = ?e, username = %req.username, "approve access request create user failed");
+                // Could not create the account: back to the queue.
+                let _ = db::access_requests::reopen(db, &id, scope.actor()).await;
                 return Redirect::to("/admin/access-requests?flash=exists").into_response();
             }
 
-            let Ok(true) =
-                db::access_requests::mark_approved(db, &id, scope.actor(), Some(&form.note)).await
-            else {
-                return Redirect::to("/admin/access-requests?flash=stale").into_response();
-            };
-
             state.invalidate_identity_cache();
-            if let Some(to_email) = req.email.as_deref() {
-                crate::routes::recovery::send_welcome_email(
-                    &state,
-                    loc,
-                    &req.username,
-                    &initial_password,
-                    Role::Viewer,
-                    &approved_groups,
-                    to_email,
-                )
-                .await;
-            }
+            crate::routes::recovery::send_welcome_email(
+                &state,
+                loc,
+                &req.username,
+                &initial_password,
+                Role::Viewer,
+                &approved_groups,
+                to_email,
+            )
+            .await;
         }
         db::access_requests::RequestKind::GroupAccess => {
-            let user = match req.user_id.as_deref() {
-                Some(uid) => db::users::fetch_by_id(db, uid).await.ok().flatten(),
-                None => db::users::fetch(db, &req.username).await.ok().flatten(),
-            };
-            let Some(user) = user else {
+            // The request is for ONE account, by its id. If that account
+            // was deleted the request is void — never fall back to whoever
+            // holds the username now.
+            let Some(uid) = req.user_id.as_deref() else {
                 return Redirect::to("/admin/access-requests?flash=stale").into_response();
             };
+            let Some(by_id) = db::users::fetch_by_id(db, uid).await.ok().flatten() else {
+                return Redirect::to("/admin/access-requests?flash=stale").into_response();
+            };
+            // Read again with a snapshot, and write only while the row is
+            // still that same account with those same groups.
+            let (user, snapshot) =
+                match db::users::fetch_with_snapshot(db, &by_id.username).await {
+                    Ok(Some((u, snap))) if u.id == by_id.id => (u, snap),
+                    _ => return Redirect::to("/admin/access-requests?flash=stale").into_response(),
+                };
             let mut merged = user.groups.clone();
             for g in &approved_groups {
                 if !merged.iter().any(|existing| existing == g) {
                     merged.push(g.clone());
                 }
             }
-            if let Err(e) = db::users::set_groups(db, &user.username, &merged, Some(scope.actor())).await {
-                tracing::error!(error = ?e, username = %user.username, "approve group access failed");
-                return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
-            }
+            // Claim first (see the new-account branch).
             let Ok(true) =
                 db::access_requests::mark_approved(db, &id, scope.actor(), Some(&form.note)).await
             else {
                 return Redirect::to("/admin/access-requests?flash=stale").into_response();
             };
+            if let Err(e) = db::users::set_groups_checked(
+                db,
+                &user.username,
+                &merged,
+                Some(scope.actor()),
+                &snapshot,
+            )
+            .await
+            {
+                tracing::warn!(error = ?e, username = %user.username, "approve group access failed");
+                let _ = db::access_requests::reopen(db, &id, scope.actor()).await;
+                return Redirect::to("/admin/access-requests?flash=stale").into_response();
+            }
             state.invalidate_identity_cache();
 
             if let Some(to_email) = user.email.as_deref().or(req.email.as_deref()) {
@@ -287,12 +369,7 @@ async fn reject(
     let Some(req) = db::access_requests::fetch(db, &id).await.ok().flatten() else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
-    if !scope.unscoped
-        && !req
-            .requested_groups
-            .iter()
-            .any(|g| scope.groups.iter().any(|s| s == g))
-    {
+    if !editor_may_review(&scope, db, &req).await {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
 

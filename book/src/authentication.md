@@ -44,7 +44,12 @@ When outbound e-mail (SMTP) is enabled under **System** (`/admin/system`):
 
 - `/admin/login` offers **Forgot password** (`/admin/forgot-password`), which
   sends a single-use, 30-minute reset link to the account's e-mail address.
-  Resetting the password revokes active sessions and trusted 2FA devices.
+  Resetting the password revokes active sessions and trusted 2FA devices; it
+  does not remove two-step verification. A link stops working when it is used,
+  when another link of the same account is used, and when the account's
+  password, role or e-mail address changes. An account whose e-mail address is
+  shared with another account cannot recover by itself — an administrator
+  resets it. The new password must differ from the current one.
 - Creating a user in **Users** with an e-mail address sends a welcome e-mail
   with the username, initial password, links to every app the account can
   access, and the optional notice configured under **System** (for example,

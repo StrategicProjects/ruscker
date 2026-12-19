@@ -269,9 +269,8 @@ async fn forgot_submit(
 
 /// Resolve a user for self-service password recovery.
 ///
-/// If `identifier` matches a username directly, return it. Otherwise, if it
-/// contains `@`, look up by normalized e-mail ONLY when a single account owns
-/// that e-mail (never guess between duplicate-email accounts).
+/// `identifier` is a username or an e-mail address. Either way the account is
+/// returned only when its e-mail belongs to no other account.
 pub(crate) async fn resolve_unique_recovery_user(
     db: &db::ConfigDb,
     identifier: &str,
@@ -280,23 +279,22 @@ pub(crate) async fn resolve_unique_recovery_user(
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(Some(u)) = db::users::fetch(db, trimmed).await {
-        return Some(u);
+    let user = match db::users::fetch(db, trimmed).await {
+        Ok(Some(u)) => u,
+        _ => {
+            let email = db::users::normalize_email(trimmed)?;
+            db::users::find_by_email(db, &email, None).await.ok()??
+        }
+    };
+    // Whichever way the account was found, the link goes to its mailbox —
+    // so that mailbox must belong to this account ALONE. With an address
+    // shared by several accounts (legacy duplicates), whoever reads it could
+    // take over any of them: those are reset by an administrator.
+    let email = user.email.as_deref().and_then(db::users::normalize_email)?;
+    match db::users::find_by_email(db, &email, Some(&user.username)).await {
+        Ok(None) => Some(user),
+        _ => None,
     }
-    if !trimmed.contains('@') {
-        return None;
-    }
-    let needle = trimmed.to_ascii_lowercase();
-    let all = db::users::list_all(db).await.ok()?;
-    let mut matches = all
-        .into_iter()
-        .filter(|u| u.email.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(&needle)));
-    let first = matches.next()?;
-    if matches.next().is_some() {
-        // Ambiguous duplicate e-mail: refuse self-service lookup by e-mail.
-        return None;
-    }
-    Some(first)
 }
 
 #[derive(Debug, Deserialize)]
@@ -419,6 +417,28 @@ async fn reset_submit(
         return render_err("weak", true).await;
     }
 
+    // Look the link up BEFORE hashing: argon2 is expensive on purpose, and
+    // this route is open to anyone — a made-up token must not buy a hash.
+    let info = match db::password_resets::find_valid_by_token(db, form.token.trim()).await {
+        Ok(Some(info)) => info,
+        Ok(None) => return render_err("invalid", false).await,
+        Err(e) => {
+            tracing::error!(error = ?e, "look up reset token failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+        }
+    };
+    // The same password again is not a change — and it would clear a
+    // mandatory rotation while keeping the password that went out by e-mail.
+    {
+        let (candidate, current) = (form.password.clone(), info.current_hash);
+        let same = tokio::task::spawn_blocking(move || db::users::verify_password(&candidate, &current))
+            .await
+            .unwrap_or(false);
+        if same {
+            return render_err("same", true).await;
+        }
+    }
+
     let pw = form.password.clone();
     let hash = match tokio::task::spawn_blocking(move || db::users::hash_password(&pw)).await {
         Ok(Ok(h)) => h,
@@ -440,13 +460,6 @@ async fn reset_submit(
         }
     };
 
-    let _ = db::mfa_grants::revoke_all(
-        db,
-        &consumed.username,
-        &consumed.username,
-        "password_reset_self",
-    )
-    .await;
     crate::auth::end_obsolete_sessions(&state, &consumed.username, &consumed.user_id).await;
     state.invalidate_identity_cache();
     super::admin::forget_known_sign_ins(&state, &consumed.username).await;

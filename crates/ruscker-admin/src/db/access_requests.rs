@@ -225,6 +225,60 @@ pub async fn has_pending_for_username(db: &ConfigDb, username: &str) -> Result<b
     Ok(n > 0)
 }
 
+/// Whether an unreviewed request already names this e-mail address — the
+/// public form sends one receipt per address, not one per submission.
+pub async fn has_pending_for_email(db: &ConfigDb, email: &str) -> Result<bool> {
+    let email = email.trim().to_ascii_lowercase();
+    let (n,): (i64,) = match db {
+        ConfigDb::Sqlite(pool) => sqlx::query_as(
+            "SELECT COUNT(*) FROM access_requests WHERE email = ? AND status = 'pending'",
+        )
+        .bind(&email)
+        .fetch_one(pool)
+        .await
+        .context("count pending requests by e-mail (sqlite)")?,
+        ConfigDb::Postgres(pool) => sqlx::query_as(
+            "SELECT COUNT(*) FROM access_requests WHERE email = $1 AND status = 'pending'",
+        )
+        .bind(&email)
+        .fetch_one(pool)
+        .await
+        .context("count pending requests by e-mail (postgres)")?,
+    };
+    Ok(n > 0)
+}
+
+/// Undo an approval that `actor` claimed but could not carry out (the
+/// account could not be created or changed): the request goes back to the
+/// queue. Only the reviewer's own, still-approved claim is undone.
+pub async fn reopen(db: &ConfigDb, id: &str, actor: &str) -> Result<bool> {
+    let n = match db {
+        ConfigDb::Sqlite(pool) => sqlx::query(
+            "UPDATE access_requests
+                SET status = 'pending', reviewed_by = NULL, reviewed_at = NULL, review_note = NULL
+              WHERE id = ? AND status = 'approved' AND reviewed_by = ?",
+        )
+        .bind(id)
+        .bind(actor)
+        .execute(pool)
+        .await
+        .context("reopen access request (sqlite)")?
+        .rows_affected(),
+        ConfigDb::Postgres(pool) => sqlx::query(
+            "UPDATE access_requests
+                SET status = 'pending', reviewed_by = NULL, reviewed_at = NULL, review_note = NULL
+              WHERE id = $1 AND status = 'approved' AND reviewed_by = $2",
+        )
+        .bind(id)
+        .bind(actor)
+        .execute(pool)
+        .await
+        .context("reopen access request (postgres)")?
+        .rows_affected(),
+    };
+    Ok(n == 1)
+}
+
 pub async fn fetch(db: &ConfigDb, id: &str) -> Result<Option<AccessRequestRow>> {
     const SQL_SQLITE: &str = "SELECT id, kind, status, username, full_name, email, setor, celular,
                                      requested_groups, requested_spec_id, justification, user_id,
@@ -460,5 +514,36 @@ mod tests {
         assert!(!mark_approved(&db, &id1, "admin", None).await.unwrap());
         assert!(mark_rejected(&db, &id2, "admin", Some("Missing approval")).await.unwrap());
         assert!(!has_pending_for_username(&db, "carol").await.unwrap());
+    }
+
+    /// A claimed approval that could not be carried out goes back to the
+    /// queue — but only the reviewer's own claim, and only once.
+    #[tokio::test]
+    async fn reopen_undoes_only_the_reviewers_own_approval() {
+        let db = mem_db().await;
+        let id = create(
+            &db,
+            NewAccessRequest {
+                kind: RequestKind::NewAccount,
+                username: "heidi",
+                full_name: None,
+                email: Some("Heidi@Example.org"),
+                setor: None,
+                celular: None,
+                requested_groups: &[],
+                requested_spec_id: None,
+                justification: "x",
+                user_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(has_pending_for_email(&db, " heidi@example.org ").await.unwrap());
+        assert!(mark_approved(&db, &id, "ana", None).await.unwrap());
+        assert!(!has_pending_for_email(&db, "heidi@example.org").await.unwrap());
+        assert!(!reopen(&db, &id, "bia").await.unwrap());
+        assert!(reopen(&db, &id, "ana").await.unwrap());
+        assert!(!reopen(&db, &id, "ana").await.unwrap());
+        assert!(has_pending_for_username(&db, "heidi").await.unwrap());
     }
 }

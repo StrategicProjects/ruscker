@@ -42,6 +42,9 @@ pub struct TokenInfo {
     pub username: String,
     pub email: Option<String>,
     pub purpose: TokenPurpose,
+    /// The account's current password hash, so the caller can refuse a
+    /// "new" password equal to the current one.
+    pub current_hash: String,
 }
 
 #[derive(Debug, Clone)]
@@ -80,34 +83,44 @@ pub async fn issue(
 
     match db {
         ConfigDb::Sqlite(pool) => {
-            sqlx::query(
-                "INSERT INTO password_reset_tokens (id, user_id, token_hash, purpose, expires_at, used_at, created_at)
-                 VALUES (?, ?, ?, ?, ?, NULL, ?)",
-            )
-            .bind(&id)
-            .bind(user_id)
-            .bind(&token_hash)
-            .bind(purpose.as_str())
-            .bind(expires_at)
-            .bind(now)
-            .execute(pool)
-            .await
-            .context("insert password reset token (sqlite)")?;
+            const SQL: &str = "INSERT INTO password_reset_tokens
+                   (id, user_id, token_hash, purpose, expires_at, used_at, created_at, auth_epoch, email)
+                 SELECT ?, u.id, ?, ?, ?, NULL, ?, u.auth_epoch, u.email
+                   FROM users u WHERE u.id = ?";
+            let res = sqlx::query(SQL)
+                .bind(&id)
+                .bind(&token_hash)
+                .bind(purpose.as_str())
+                .bind(expires_at)
+                .bind(now)
+                .bind(user_id)
+                .execute(pool)
+                .await
+                .context("insert password reset token (sqlite)")?;
+            // The account was deleted between the lookup and here.
+            if res.rows_affected() != 1 {
+                anyhow::bail!("account no longer exists");
+            }
         }
         ConfigDb::Postgres(pool) => {
-            sqlx::query(
-                "INSERT INTO password_reset_tokens (id, user_id, token_hash, purpose, expires_at, used_at, created_at)
-                 VALUES ($1, $2, $3, $4, $5, NULL, $6)",
-            )
-            .bind(&id)
-            .bind(user_id)
-            .bind(&token_hash)
-            .bind(purpose.as_str())
-            .bind(expires_at)
-            .bind(now)
-            .execute(pool)
-            .await
-            .context("insert password reset token (postgres)")?;
+            const SQL: &str = "INSERT INTO password_reset_tokens
+                   (id, user_id, token_hash, purpose, expires_at, used_at, created_at, auth_epoch, email)
+                 SELECT $1, u.id, $2, $3, $4, NULL, $5, u.auth_epoch, u.email
+                   FROM users u WHERE u.id = $6";
+            let res = sqlx::query(SQL)
+                .bind(&id)
+                .bind(&token_hash)
+                .bind(purpose.as_str())
+                .bind(expires_at)
+                .bind(now)
+                .bind(user_id)
+                .execute(pool)
+                .await
+                .context("insert password reset token (postgres)")?;
+            // The account was deleted between the lookup and here.
+            if res.rows_affected() != 1 {
+                anyhow::bail!("account no longer exists");
+            }
         }
     }
     Ok(raw)
@@ -147,13 +160,15 @@ pub async fn has_recent_token(
 pub async fn find_valid_by_token(db: &ConfigDb, raw_token: &str) -> Result<Option<TokenInfo>> {
     let token_hash = hash_token(raw_token);
     let now = Utc::now();
-    type Row = (String, String, Option<String>, String);
+    type Row = (String, String, Option<String>, String, String);
     let row: Option<Row> = match db {
         ConfigDb::Sqlite(pool) => sqlx::query_as(
-            "SELECT u.id, u.username, u.email, t.purpose
+            "SELECT u.id, u.username, u.email, t.purpose, u.password_hash
                FROM password_reset_tokens t
                JOIN users u ON u.id = t.user_id
-              WHERE t.token_hash = ? AND t.used_at IS NULL AND t.expires_at > ?",
+              WHERE t.token_hash = ? AND t.used_at IS NULL AND t.expires_at > ?
+                    AND u.auth_epoch = t.auth_epoch
+                    AND COALESCE(u.email, '') = COALESCE(t.email, '')",
         )
         .bind(&token_hash)
         .bind(now)
@@ -161,10 +176,12 @@ pub async fn find_valid_by_token(db: &ConfigDb, raw_token: &str) -> Result<Optio
         .await
         .context("find valid reset token (sqlite)")?,
         ConfigDb::Postgres(pool) => sqlx::query_as(
-            "SELECT u.id, u.username, u.email, t.purpose
+            "SELECT u.id, u.username, u.email, t.purpose, u.password_hash
                FROM password_reset_tokens t
                JOIN users u ON u.id = t.user_id
-              WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > $2",
+              WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > $2
+                    AND u.auth_epoch = t.auth_epoch
+                    AND COALESCE(u.email, '') = COALESCE(t.email, '')",
         )
         .bind(&token_hash)
         .bind(now)
@@ -172,19 +189,23 @@ pub async fn find_valid_by_token(db: &ConfigDb, raw_token: &str) -> Result<Optio
         .await
         .context("find valid reset token (postgres)")?,
     };
-    Ok(row.and_then(|(user_id, username, email, purpose_raw)| {
+    Ok(row.and_then(|(user_id, username, email, purpose_raw, current_hash)| {
         Some(TokenInfo {
             user_id,
             username,
             email,
             purpose: TokenPurpose::parse(&purpose_raw)?,
+            current_hash,
         })
     }))
 }
 
 /// Atomically mark the token as used, update the user's password hash, clear
-/// `must_change_password`, bump `auth_epoch` (revoking active sessions), and
-/// append an `audit_log` row.
+/// `must_change_password`, bump `auth_epoch` (revoking active sessions),
+/// drop the trusted-device grants and append an `audit_log` row. The audit
+/// action is the ordinary `user.password` (with a cause): the sign-in
+/// throttle and the activity pages look for that action to know a password
+/// changed.
 pub async fn consume_and_set_password(
     db: &ConfigDb,
     raw_token: &str,
@@ -200,7 +221,9 @@ pub async fn consume_and_set_password(
                 "SELECT u.id, u.username, u.email, t.purpose
                    FROM password_reset_tokens t
                    JOIN users u ON u.id = t.user_id
-                  WHERE t.token_hash = ? AND t.used_at IS NULL AND t.expires_at > ?",
+                  WHERE t.token_hash = ? AND t.used_at IS NULL AND t.expires_at > ?
+                    AND u.auth_epoch = t.auth_epoch
+                    AND COALESCE(u.email, '') = COALESCE(t.email, '')",
             )
             .bind(&token_hash)
             .bind(now)
@@ -229,7 +252,7 @@ pub async fn consume_and_set_password(
                 return Ok(None);
             }
 
-            sqlx::query(
+            let changed = sqlx::query(
                 "UPDATE users
                     SET password_hash = ?, must_change_password = 0, auth_epoch = auth_epoch + 1, updated_at = ?
                   WHERE id = ?",
@@ -239,12 +262,31 @@ pub async fn consume_and_set_password(
             .bind(&user_id)
             .execute(&mut *tx)
             .await
-            .context("update user password (sqlite)")?;
+            .context("update user password (sqlite)")?
+            .rows_affected();
+            if changed != 1 {
+                return Ok(None);
+            }
+            // Trusted-device grants go in the SAME transaction as the
+            // password, as in every other password change.
+            crate::db::mfa_grants::delete_all_sqlite(&mut tx, &username).await?;
+
+            // One reset closes every other link still open for the account
+            // (a second link asked for, or one sitting in an old mailbox).
+            sqlx::query(
+                "UPDATE password_reset_tokens SET used_at = ?
+                  WHERE user_id = ? AND used_at IS NULL",
+            )
+            .bind(now)
+            .bind(&user_id)
+            .execute(&mut *tx)
+            .await
+            .context("close other reset tokens (sqlite)")?;
 
             let target = format!("user:{username}");
             sqlx::query(
                 "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
-                 VALUES (?, 'user.password_reset_self', ?, NULL, ?)",
+                 VALUES (?, 'user.password', ?, '{\"cause\":\"self_service_reset\"}', ?)",
             )
             .bind(&username)
             .bind(&target)
@@ -268,6 +310,8 @@ pub async fn consume_and_set_password(
                    FROM password_reset_tokens t
                    JOIN users u ON u.id = t.user_id
                   WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > $2
+                    AND u.auth_epoch = t.auth_epoch
+                    AND COALESCE(u.email, '') = COALESCE(t.email, '')
                   FOR UPDATE OF t",
             )
             .bind(&token_hash)
@@ -297,7 +341,7 @@ pub async fn consume_and_set_password(
                 return Ok(None);
             }
 
-            sqlx::query(
+            let changed = sqlx::query(
                 "UPDATE users
                     SET password_hash = $1, must_change_password = FALSE, auth_epoch = auth_epoch + 1, updated_at = $2
                   WHERE id = $3",
@@ -307,12 +351,31 @@ pub async fn consume_and_set_password(
             .bind(&user_id)
             .execute(&mut *tx)
             .await
-            .context("update user password (postgres)")?;
+            .context("update user password (postgres)")?
+            .rows_affected();
+            if changed != 1 {
+                return Ok(None);
+            }
+            // Trusted-device grants go in the SAME transaction as the
+            // password, as in every other password change.
+            crate::db::mfa_grants::delete_all_postgres(&mut tx, &username).await?;
+
+            // One reset closes every other link still open for the account
+            // (a second link asked for, or one sitting in an old mailbox).
+            sqlx::query(
+                "UPDATE password_reset_tokens SET used_at = $1
+                  WHERE user_id = $2 AND used_at IS NULL",
+            )
+            .bind(now)
+            .bind(&user_id)
+            .execute(&mut *tx)
+            .await
+            .context("close other reset tokens (postgres)")?;
 
             let target = format!("user:{username}");
             sqlx::query(
                 "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
-                 VALUES ($1, 'user.password_reset_self', $2, NULL, $3)",
+                 VALUES ($1, 'user.password', $2, '{\"cause\":\"self_service_reset\"}', $3)",
             )
             .bind(&username)
             .bind(&target)
@@ -406,5 +469,126 @@ mod tests {
             .await
             .unwrap();
         assert!(find_valid_by_token(&db, &raw).await.unwrap().is_none());
+    }
+
+    async fn account(db: &ConfigDb, name: &str, email: &str) -> crate::db::users::UserRow {
+        crate::db::users::create_with_profile(
+            db,
+            name,
+            "InitPass1!",
+            crate::auth::Role::Viewer,
+            false,
+            &[],
+            crate::db::users::ProfileInput { email: Some(email), ..Default::default() },
+            None,
+        )
+        .await
+        .unwrap();
+        crate::db::users::fetch(db, name).await.unwrap().unwrap()
+    }
+
+    fn sqlite(db: &ConfigDb) -> &sqlx::SqlitePool {
+        match db {
+            ConfigDb::Sqlite(pool) => pool,
+            ConfigDb::Postgres(_) => unreachable!("in-memory database is SQLite"),
+        }
+    }
+
+    /// One successful reset closes every other link still open for the
+    /// account — a second link must not be usable afterwards.
+    #[tokio::test]
+    async fn a_reset_closes_the_accounts_other_links() {
+        let db = mem_db().await;
+        let user = account(&db, "erin", "erin@example.org").await;
+        let first = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+        let second = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+
+        let hash = crate::db::users::hash_password("NewPass2!").unwrap();
+        assert!(consume_and_set_password(&db, &first, &hash).await.unwrap().is_some());
+        assert!(find_valid_by_token(&db, &second).await.unwrap().is_none());
+        assert!(consume_and_set_password(&db, &second, &hash).await.unwrap().is_none());
+    }
+
+    /// A link is only good for the account as it was when the link was
+    /// sent: a later password/role change (new sign-in generation) or a
+    /// new e-mail address kills it.
+    #[tokio::test]
+    async fn a_link_dies_when_the_account_changes() {
+        let db = mem_db().await;
+        let hash = crate::db::users::hash_password("NewPass2!").unwrap();
+
+        let user = account(&db, "frank", "frank@example.org").await;
+        let raw = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+        sqlx::query("UPDATE users SET auth_epoch = auth_epoch + 1 WHERE id = ?")
+            .bind(&user.id)
+            .execute(sqlite(&db))
+            .await
+            .unwrap();
+        assert!(find_valid_by_token(&db, &raw).await.unwrap().is_none());
+        assert!(consume_and_set_password(&db, &raw, &hash).await.unwrap().is_none());
+
+        let user = account(&db, "grace", "grace@example.org").await;
+        let raw = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+        sqlx::query("UPDATE users SET email = 'other@example.org' WHERE id = ?")
+            .bind(&user.id)
+            .execute(sqlite(&db))
+            .await
+            .unwrap();
+        assert!(find_valid_by_token(&db, &raw).await.unwrap().is_none());
+        assert!(consume_and_set_password(&db, &raw, &hash).await.unwrap().is_none());
+    }
+
+    /// No link for an account that no longer exists.
+    #[tokio::test]
+    async fn no_link_for_a_missing_account() {
+        let db = mem_db().await;
+        assert!(issue(&db, "no-such-id", TokenPurpose::Reset, Duration::minutes(20)).await.is_err());
+    }
+
+    // The Postgres arm of the token queries against a real daemon: the
+    // INSERT … SELECT that copies the account's state, the validity join,
+    // the reset transaction and the closing of the other links.
+    #[cfg(feature = "postgres-it")]
+    #[tokio::test]
+    async fn reset_tokens_against_real_postgres() {
+        let _guard = crate::db::pg_test_lock().lock().await;
+        let url = std::env::var("RUSCKER_TEST_PG_URL")
+            .expect("set RUSCKER_TEST_PG_URL to a reachable postgres:// DSN");
+        let pg = crate::db::open_pg(&url).await.unwrap();
+        sqlx::query("DELETE FROM users").execute(&pg).await.unwrap();
+        let db = ConfigDb::Postgres(pg.clone());
+        let hash = crate::db::users::hash_password("NewPass2!").unwrap();
+
+        let user = account(&db, "pgreset", "pgreset@example.org").await;
+        assert!(issue(&db, "no-such-id", TokenPurpose::Reset, Duration::minutes(20)).await.is_err());
+        let first = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+        let second = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+        assert!(has_recent_token(&db, &user.id, Duration::minutes(5)).await.unwrap());
+        let info = find_valid_by_token(&db, &first).await.unwrap().unwrap();
+        assert_eq!(info.username, "pgreset");
+
+        let done = consume_and_set_password(&db, &first, &hash).await.unwrap().unwrap();
+        assert_eq!(done.user_id, user.id);
+        assert!(consume_and_set_password(&db, &first, &hash).await.unwrap().is_none());
+        assert!(find_valid_by_token(&db, &second).await.unwrap().is_none());
+        let (action, diff): (String, Option<String>) = sqlx::query_as(
+            "SELECT action, diff_json FROM audit_log WHERE target = 'user:pgreset'
+              ORDER BY id DESC LIMIT 1",
+        )
+        .fetch_one(&pg)
+        .await
+        .unwrap();
+        assert_eq!(action, "user.password");
+        assert!(diff.unwrap().contains("self_service_reset"));
+
+        // A link issued before the e-mail changed is dead.
+        let third = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+        sqlx::query("UPDATE users SET email = 'other@example.org' WHERE id = $1")
+            .bind(&user.id)
+            .execute(&pg)
+            .await
+            .unwrap();
+        assert!(consume_and_set_password(&db, &third, &hash).await.unwrap().is_none());
+        sqlx::query("DELETE FROM users").execute(&pg).await.unwrap();
     }
 }

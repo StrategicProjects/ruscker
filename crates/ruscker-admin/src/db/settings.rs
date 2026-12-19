@@ -19,6 +19,9 @@ pub const SMTP_ENABLED: &str = "smtp.enabled";
 pub const SMTP_HOST: &str = "smtp.host";
 pub const SMTP_PORT: &str = "smtp.port";
 pub const SMTP_TLS: &str = "smtp.tls";
+/// `"true"` = accept a server certificate that does not verify. Off unless
+/// stored exactly so.
+pub const SMTP_TLS_ACCEPT_INVALID_CERTS: &str = "smtp.tls_accept_invalid_certs";
 pub const SMTP_FROM: &str = "smtp.from";
 pub const SMTP_USERNAME: &str = "smtp.username";
 /// Base64(nonce_12 || aes_gcm_ciphertext) encrypted with `RUSCKER_MASTER_KEY`.

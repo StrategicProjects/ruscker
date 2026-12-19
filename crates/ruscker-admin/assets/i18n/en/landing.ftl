@@ -202,6 +202,7 @@ admin-users-username-rule = Letters, digits and _ . @ - only (no spaces or accen
 admin-users-password-rule = At least 8 characters, with at least 1 uppercase, 1 lowercase, 1 digit and 1 special character.
 admin-users-flash-weak-password = Weak password — the policy requires at least 8 characters, with 1 uppercase, 1 lowercase, 1 digit and 1 special character.
 admin-users-generate-password = Generate random password
+admin-users-generate-simple-password = Generate a simple first password (easy to type; must be changed at first sign-in)
 admin-users-flash-exists = A user with that name already exists.
 admin-users-flash-bad-email = Invalid e-mail address.
 admin-users-flash-stale = This account was changed by someone else while you were editing it. Nothing was saved — open it again and repeat the change.

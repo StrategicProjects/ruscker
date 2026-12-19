@@ -202,6 +202,7 @@ admin-users-username-rule = Solo letras, números y _ . @ - (sin espacios ni ace
 admin-users-password-rule = Mínimo 8 caracteres, con al menos 1 mayúscula, 1 minúscula, 1 número y 1 carácter especial.
 admin-users-flash-weak-password = Contraseña débil — la política exige mínimo 8 caracteres, con 1 mayúscula, 1 minúscula, 1 número y 1 carácter especial.
 admin-users-generate-password = Generar contraseña aleatoria
+admin-users-generate-simple-password = Generar una contraseña inicial sencilla (fácil de escribir; se cambiará en el primer acceso)
 admin-users-flash-exists = Ya existe un usuario con ese nombre.
 admin-users-flash-bad-email = Correo electrónico inválido.
 admin-users-flash-stale = Esta cuenta fue modificada por otra persona mientras la editaba. No se guardó nada: ábrala de nuevo y repita el cambio.

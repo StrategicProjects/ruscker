@@ -82,7 +82,8 @@ Notes on the SMTP settings:
   reason of a failed test is in the **Logs** tab.
 - The sender must be an address the relay is allowed to send for (SPF/DMARC of
   its domain); the same address is used in the envelope and in `From`.
-- Approving a new-account request generates the first password and shows it
+- Approving a new-account request generates a **simple first password**
+  (easy to type, for example `Tuvo-Meka-47`) and shows it
   **once** to the reviewer, on the page that answers the approval; it is also
   e-mailed when e-mail is working and the request has an address. The account
   must choose a new password at its first sign-in. The request's e-mail
@@ -139,7 +140,13 @@ anyway, because the user is asked to change theirs on first login. Next
 to the password field, a **generate button** fills in a strong random
 14-character password (created in your browser, policy-compliant, no
 look-alike characters) and reveals it so you can read what you're about
-to hand over — no more `teste123`. **Password fields are masked** (type
+to hand over — no more `teste123`. Beside it, a **simple first password**
+button (key icon) fills in one that is easy to type by hand, such as
+`Tuvo-Meka-47`: two made-up words and two digits, no look-alike characters.
+It still satisfies the policy, but it is much easier to guess than the random
+one (about a billion combinations), so use it only as a first or temporary
+password — the account has to replace it at the next sign-in, and sign-in
+attempts are throttled. **Password fields are masked** (type
 `password`) throughout the panel otherwise, so a shoulder-surfer can't
 read a password as you type it.
 

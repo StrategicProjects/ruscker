@@ -166,30 +166,49 @@ struct ReviewForm {
     note: String,
 }
 
-/// A random initial password that satisfies the password policy. `None`
-/// when the system's random source fails — never a predictable fallback.
-fn generate_policy_password() -> Option<String> {
-    const UPPER: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
-    const LOWER: &[u8] = b"abcdefghijkmnopqrstuvwxyz";
+/// An easy-to-type first password such as `Tuvo-Meka-47`: two made-up
+/// consonant-vowel words, hyphens, two digits. People type it by hand from
+/// a message or a slip of paper, so it avoids look-alike characters and
+/// symbols that are hard to find on a keyboard.
+///
+/// It satisfies the password policy (upper, lower, digit, symbol, 12
+/// characters) and has about a billion combinations. That is far fewer than
+/// a fully random password; it is acceptable only for a FIRST password —
+/// the account must replace it at the first sign-in, and guesses are
+/// throttled. `None` when the system's random source fails: never a
+/// predictable fallback.
+fn generate_simple_password() -> Option<String> {
+    const CONS: &[u8] = b"bdfgkmnprstvz";
+    const VOWEL: &[u8] = b"aeiou";
     const DIGIT: &[u8] = b"23456789";
-    const SYM: &[u8] = b"!@#$%&*-_";
-    const ALL: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*-_";
+
+    // Made-up words now and then spell a real one: these are drawn again.
+    // (The same list is in the two Users templates' generator.)
+    const AVOID: &[&str] = &["puta", "puto", "puti", "foda", "fode", "fodi", "fodo", "teta", "piru", "pika", "piku", "pedo", "nazi", "gozo", "goza", "gozi", "kaka", "koko", "pipi", "fede", "fedo", "nabo", "tara", "sida", "zika", "rabo", "buzu", "peni", "peba", "dadu"];
 
     let rng = SystemRandom::new();
-    let mut bytes = [0u8; 16];
-    rng.fill(&mut bytes).ok()?;
-
-    let mut out = Vec::with_capacity(14);
-    out.push(UPPER[bytes[0] as usize % UPPER.len()]);
-    out.push(LOWER[bytes[1] as usize % LOWER.len()]);
-    out.push(DIGIT[bytes[2] as usize % DIGIT.len()]);
-    out.push(SYM[bytes[3] as usize % SYM.len()]);
-    for &b in &bytes[4..14] {
-        out.push(ALL[b as usize % ALL.len()]);
+    let pick = |set: &[u8], byte: u8| set[byte as usize % set.len()] as char;
+    // A handful of tries is plenty: the list is a tiny part of the space.
+    for _ in 0..32 {
+        let mut r = [0u8; 10];
+        rng.fill(&mut r).ok()?;
+        let word = |o: usize| -> String {
+            [pick(CONS, r[o]), pick(VOWEL, r[o + 1]), pick(CONS, r[o + 2]), pick(VOWEL, r[o + 3])]
+                .iter()
+                .collect()
+        };
+        let (w1, w2) = (word(0), word(4));
+        if AVOID.contains(&w1.as_str()) || AVOID.contains(&w2.as_str()) {
+            continue;
+        }
+        let cap = |w: &str| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
+        };
+        let out = format!("{}-{}-{}{}", cap(&w1), cap(&w2), pick(DIGIT, r[8]), pick(DIGIT, r[9]));
+        return Some(out).filter(|p| crate::auth::password_meets_policy(p));
     }
-    String::from_utf8(out)
-        .ok()
-        .filter(|p| crate::auth::password_meets_policy(p))
+    None
 }
 
 /// Whether a scoped Editor may review this request at all (an Admin always
@@ -284,7 +303,7 @@ async fn approve(
             // out by e-mail when e-mail is working and the request has an
             // address. Either way the account must change it at first sign-in.
             let mailed = email.is_some() && crate::mailer::is_enabled(db).await;
-            let Some(initial_password) = generate_policy_password() else {
+            let Some(initial_password) = generate_simple_password() else {
                 return (StatusCode::INTERNAL_SERVER_ERROR, "random source failed").into_response();
             };
             // Claim the request FIRST: of two reviewers (or an approval and
@@ -459,4 +478,29 @@ async fn reject(
     }
 
     Redirect::to("/admin/access-requests?flash=rejected").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The simple first password keeps its shape and stays inside the
+    /// password policy, every time.
+    #[test]
+    fn simple_password_is_typable_and_meets_the_policy() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let p = generate_simple_password().expect("random source");
+            assert!(crate::auth::password_meets_policy(&p), "{p}");
+            let parts: Vec<&str> = p.split('-').collect();
+            assert_eq!(parts.len(), 3, "{p}");
+            assert!(parts[..2].iter().all(|w| w.len() == 4
+                && w.chars().next().unwrap().is_ascii_uppercase()
+                && w.chars().skip(1).all(|c| c.is_ascii_lowercase())), "{p}");
+            assert!(parts[2].len() == 2 && parts[2].chars().all(|c| ('2'..='9').contains(&c)), "{p}");
+            assert!(!p.contains(['l', 'I', 'O', '0', '1']), "{p}");
+            seen.insert(p);
+        }
+        assert!(seen.len() > 190, "values repeat: {}", seen.len());
+    }
 }

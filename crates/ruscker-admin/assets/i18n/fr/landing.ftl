@@ -202,6 +202,7 @@ admin-users-username-rule = Lettres, chiffres et _ . @ - uniquement (sans espace
 admin-users-password-rule = Au moins 8 caractères, dont 1 majuscule, 1 minuscule, 1 chiffre et 1 caractère spécial.
 admin-users-flash-weak-password = Mot de passe faible — la politique exige au moins 8 caractères, dont 1 majuscule, 1 minuscule, 1 chiffre et 1 caractère spécial.
 admin-users-generate-password = Générer un mot de passe aléatoire
+admin-users-generate-simple-password = Générer un premier mot de passe simple (facile à saisir ; à changer à la première connexion)
 admin-users-flash-exists = Un utilisateur portant ce nom existe déjà.
 admin-users-flash-bad-email = Adresse e-mail invalide.
 admin-users-flash-stale = Ce compte a été modifié par quelqu’un d’autre pendant que vous le modifiiez. Rien n’a été enregistré : rouvrez-le et refaites la modification.

@@ -113,6 +113,106 @@ pub async fn set(db: &ConfigDb, key: &str, value: &str, actor: Option<&str>) -> 
     Ok(())
 }
 
+/// Read several settings in ONE query: every value comes from the same
+/// moment, so a reader never sees half of a group that [`set_many`] is
+/// replacing. Keys never set are simply absent from the map.
+pub async fn get_many(
+    db: &ConfigDb,
+    keys: &[&str],
+) -> Result<std::collections::HashMap<String, String>> {
+    if keys.is_empty() {
+        return Ok(Default::default());
+    }
+    let rows: Vec<(String, String)> = match db {
+        ConfigDb::Sqlite(pool) => {
+            let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> =
+                sqlx::QueryBuilder::new("SELECT key, value FROM settings WHERE key IN (");
+            let mut list = qb.separated(", ");
+            for key in keys {
+                list.push_bind(*key);
+            }
+            qb.push(")");
+            qb.build_query_as().fetch_all(pool).await.context("get settings (sqlite)")?
+        }
+        ConfigDb::Postgres(pool) => {
+            let mut qb: sqlx::QueryBuilder<sqlx::Postgres> =
+                sqlx::QueryBuilder::new("SELECT key, value FROM settings WHERE key IN (");
+            let mut list = qb.separated(", ");
+            for key in keys {
+                list.push_bind(*key);
+            }
+            qb.push(")");
+            qb.build_query_as().fetch_all(pool).await.context("get settings (postgres)")?
+        }
+    };
+    Ok(rows.into_iter().collect())
+}
+
+/// Upsert several settings — and one audit row per key — in ONE
+/// transaction: either all of them are saved or none is. For settings that
+/// only make sense together (the SMTP server, its login and its certificate
+/// exception).
+pub async fn set_many(db: &ConfigDb, pairs: &[(&str, &str)], actor: Option<&str>) -> Result<()> {
+    let now = Utc::now();
+    match db {
+        ConfigDb::Sqlite(pool) => {
+            let mut tx = pool.begin().await.context("begin settings update")?;
+            for (key, value) in pairs {
+                sqlx::query(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+                                                    updated_at = excluded.updated_at",
+                )
+                .bind(key)
+                .bind(value)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .with_context(|| format!("set setting {key} (sqlite)"))?;
+                sqlx::query(
+                    "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+                     VALUES (?, 'settings.update', ?, NULL, ?)",
+                )
+                .bind(actor)
+                .bind(format!("setting:{key}"))
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .context("audit setting update")?;
+            }
+            tx.commit().await.context("commit settings update")?;
+        }
+        ConfigDb::Postgres(pool) => {
+            let mut tx = pool.begin().await.context("begin settings update")?;
+            for (key, value) in pairs {
+                sqlx::query(
+                    "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3)
+                     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,
+                                                     updated_at = EXCLUDED.updated_at",
+                )
+                .bind(key)
+                .bind(value)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .with_context(|| format!("set setting {key} (postgres)"))?;
+                sqlx::query(
+                    "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+                     VALUES ($1, 'settings.update', $2, NULL, $3)",
+                )
+                .bind(actor)
+                .bind(format!("setting:{key}"))
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .context("audit setting update")?;
+            }
+            tx.commit().await.context("commit settings update")?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +249,34 @@ mod tests {
         assert!(ours.iter().all(|e| e.diff.is_none()));
     }
 
+    /// A group of settings is written and read together, with one audit
+    /// row per key and never a value in the log.
+    #[tokio::test]
+    async fn many_settings_are_written_and_read_together() {
+        let db = mem_db().await;
+        assert!(get_many(&db, &[]).await.unwrap().is_empty());
+        set_many(
+            &db,
+            &[(SMTP_HOST, "relay.example.org"), (SMTP_PORT, "587"), (SMTP_PASSWORD_ENC, "c2VjcmV0")],
+            Some("root"),
+        )
+        .await
+        .unwrap();
+        set_many(&db, &[(SMTP_HOST, "other.example.org")], Some("root")).await.unwrap();
+
+        let got = get_many(&db, &[SMTP_HOST, SMTP_PORT, SMTP_FROM]).await.unwrap();
+        assert_eq!(got.get(SMTP_HOST).map(String::as_str), Some("other.example.org"));
+        assert_eq!(got.get(SMTP_PORT).map(String::as_str), Some("587"));
+        assert!(!got.contains_key(SMTP_FROM), "a key never set is absent");
+
+        let audits = crate::db::audit::list(&db, &crate::db::audit::AuditFilter::new())
+            .await
+            .unwrap();
+        let ours: Vec<_> = audits.iter().filter(|e| e.action == "settings.update").collect();
+        assert_eq!(ours.len(), 4);
+        assert!(ours.iter().all(|e| e.diff.is_none()));
+    }
+
     // The dual-dialect UPSERT against a real Postgres. Gated on
     // `postgres-it`.
     #[cfg(feature = "postgres-it")]
@@ -171,5 +299,10 @@ mod tests {
             get(&db, ALERT_WEBHOOK_URL).await.unwrap().as_deref(),
             Some("https://hooks.example/z")
         );
+        set_many(&db, &[(SMTP_HOST, "a.example.org"), (SMTP_PORT, "25")], None).await.unwrap();
+        set_many(&db, &[(SMTP_HOST, "b.example.org")], None).await.unwrap();
+        let got = get_many(&db, &[SMTP_HOST, SMTP_PORT, SMTP_FROM]).await.unwrap();
+        assert_eq!(got.get(SMTP_HOST).map(String::as_str), Some("b.example.org"));
+        assert_eq!(got.len(), 2);
     }
 }

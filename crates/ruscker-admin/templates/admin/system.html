@@ -23,12 +23,16 @@
     {% else if flash == "smtp-no-key" %}{{ self.t("admin-system-smtp-flash-no-key") }}
     {% else if flash == "smtp-disabled" %}{{ self.t("admin-system-smtp-flash-disabled") }}
     {% else %}{{ self.t("admin-system-smtp-flash-test-fail") }}{% endif %}
+    {% if let Some(reason) = smtp_test_error %}
+      <div class="dash-mono text-xs mt-1" style="white-space:pre-wrap;word-break:break-word" data-smtp-test-error>{{ reason }}</div>
+    {% endif %}
   </div>
 {% else if flash != "" %}
   <div class="admin-flash-ok mb-3" role="status" style="max-width:680px">
     <i class="ti ti-check" aria-hidden="true"></i>
     {% if flash == "alerts-test" %}{{ self.t("admin-system-alerts-flash-test") }}
     {% else if flash == "smtp-saved" %}{{ self.t("admin-system-smtp-flash-saved") }}
+    {% else if flash == "smtp-saved-cert-cleared" %}{{ self.t("admin-system-smtp-flash-saved-cert-cleared") }}
     {% else if flash == "smtp-test-ok" %}{{ self.t("admin-system-smtp-flash-test-ok") }}
     {% else %}{{ self.t("admin-system-alerts-flash-saved") }}{% endif %}
   </div>

@@ -164,6 +164,9 @@ struct LandingPage<'a> {
     /// so the header shows just change-password + sign-out — no "Panel"
     /// link.
     can_panel: bool,
+    /// Show "Request access" in the account menu: a signed-in ACCOUNT (the
+    /// break-glass token has none) while access requests are switched on.
+    can_request_access: bool,
     /// Whether to render the anonymous "Sign in" entrance (#156). A
     /// deploy policy from `landing-customization.show-admin-link`
     /// (default true); false hides the admin entrance on public portals.
@@ -838,6 +841,8 @@ async fn index(
         signed_in: session.is_some(),
         viewer_name: username.unwrap_or_default(),
         can_panel: session.as_ref().map(|s| s.role.can_manage()).unwrap_or(false),
+        can_request_access: session.as_ref().is_some_and(|s| s.actor.is_some())
+            && crate::routes::access_requests::is_public_enabled(&state).await,
         // Deploy policy from YAML config (not the DB editor): whether
         // anonymous visitors see the "Sign in" entrance (#156).
         show_admin_link: state

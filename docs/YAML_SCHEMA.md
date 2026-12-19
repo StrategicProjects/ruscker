@@ -117,6 +117,9 @@ automatically** once older than this many days — checked at startup and
 every six hours. Absent ⇒ **180**. `0` disables the purge and keeps
 everything.
 
+The same number of days is how long **decided access requests** are kept
+(requests still waiting are never removed; `0` keeps the decided ones too).
+
 The administrative audit log (who changed which app, user or setting)
 is a different table and is not affected.
 

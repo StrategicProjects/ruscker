@@ -6,6 +6,10 @@
 //! (`RUSCKER_MASTER_KEY`). Delivery runs asynchronously on a bounded channel
 //! (mirroring [`crate::alerts::AlertSink`]) so HTTP handlers never block on
 //! SMTP latency and never leak account existence via response timing.
+//!
+//! The delivery task ([`spawn`]) spaces messages out and tries a failed one
+//! again — see [`Outbox`]. A relay answering "accepted" is not a delivery:
+//! a destination may still hold a message back, and nothing here can know.
 
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
@@ -23,6 +27,34 @@ use crate::db::{settings, ConfigDb};
 
 const QUEUE_DEPTH: usize = 64;
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Shortest pause between two messages, whoever they are for. A relay may
+/// accept a burst that the destination then holds back.
+const GLOBAL_SPACING: Duration = Duration::from_secs(2);
+/// Shortest pause between two messages to the SAME address. Seen with a
+/// large provider: of three similar messages within ten seconds only the
+/// first arrived; a minute apart, all did.
+const RECIPIENT_SPACING: Duration = Duration::from_secs(60);
+/// Times a message is tried in all, and the waits before the 2nd and 3rd.
+const MAX_ATTEMPTS: u32 = 3;
+const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(30), Duration::from_secs(120)];
+/// Most messages kept waiting for their turn; past it new ones are dropped
+/// (and logged).
+const MAX_WAITING: usize = 256;
+
+/// Every key [`load_config`] reads — fetched together, in one query.
+const SMTP_KEYS: [&str; 10] = [
+    settings::SMTP_ENABLED,
+    settings::SMTP_HOST,
+    settings::SMTP_PORT,
+    settings::SMTP_TLS,
+    settings::SMTP_TLS_ACCEPT_INVALID_CERTS,
+    settings::SMTP_FROM,
+    settings::SMTP_USERNAME,
+    settings::SMTP_PASSWORD_ENC,
+    settings::SMTP_PUBLIC_URL,
+    settings::SMTP_WELCOME_NOTICE,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmtpTls {
@@ -113,9 +145,25 @@ impl Default for MailSink {
 }
 
 impl MailSink {
-    pub fn send(&self, msg: MailMessage) {
-        if let Err(err) = self.tx.try_send(msg) {
-            tracing::warn!(error = ?err, "mail queue full or closed; dropping outbound e-mail");
+    /// Hand a message to the delivery task. `false` when it could not be
+    /// queued (the queue is full): the message is lost, and a caller that
+    /// tells a person "an e-mail is on its way" must not say so.
+    ///
+    /// `true` means QUEUED — not sent, and not delivered.
+    pub fn send(&self, msg: MailMessage) -> bool {
+        match self.tx.try_send(msg) {
+            Ok(()) => true,
+            Err(err) => {
+                let msg = match &err {
+                    mpsc::error::TrySendError::Full(m) | mpsc::error::TrySendError::Closed(m) => m,
+                };
+                tracing::warn!(
+                    to = %msg.to,
+                    subject = %msg.subject,
+                    "mail queue full or closed; dropping outbound e-mail"
+                );
+                false
+            }
         }
     }
 
@@ -192,35 +240,15 @@ pub fn portal_link(public_url: &str, base_path: &str, route: &str) -> String {
     }
 }
 
+/// The e-mail settings, all read in ONE query (see
+/// [`settings::get_many`]): a message is never sent with the server of one
+/// saved configuration and the password or the certificate exception of
+/// another.
 pub async fn load_config(db: &ConfigDb, master_key: &MasterKey) -> Result<SmtpConfig> {
-    let enabled = settings::get(db, settings::SMTP_ENABLED)
-        .await?
-        .is_some_and(|v| v == "true");
-    let host = settings::get(db, settings::SMTP_HOST)
-        .await?
-        .unwrap_or_default();
-    let port = settings::get(db, settings::SMTP_PORT)
-        .await?
-        .and_then(|v| v.parse::<u16>().ok())
-        .unwrap_or(587);
-    let tls = settings::get(db, settings::SMTP_TLS)
-        .await?
-        .as_deref()
-        .map(SmtpTls::parse)
-        .unwrap_or(SmtpTls::StartTls);
-    // Anything but the exact stored "true" keeps verification ON.
-    let accept_invalid_certs = settings::get(db, settings::SMTP_TLS_ACCEPT_INVALID_CERTS)
-        .await?
-        .is_some_and(|v| v == "true");
-    let from = settings::get(db, settings::SMTP_FROM)
-        .await?
-        .unwrap_or_default();
-    let username = settings::get(db, settings::SMTP_USERNAME)
-        .await?
-        .unwrap_or_default();
-    let enc_pw = settings::get(db, settings::SMTP_PASSWORD_ENC)
-        .await?
-        .unwrap_or_default();
+    let mut stored = settings::get_many(db, &SMTP_KEYS).await?;
+    let mut take = |key: &str| stored.remove(key).unwrap_or_default();
+
+    let enc_pw = take(settings::SMTP_PASSWORD_ENC);
     let has_password = !enc_pw.is_empty();
     let password = if has_password && master_key.is_configured() {
         match decrypt_secret(master_key, &enc_pw) {
@@ -233,55 +261,42 @@ pub async fn load_config(db: &ConfigDb, master_key: &MasterKey) -> Result<SmtpCo
     } else {
         Zeroizing::new(String::new())
     };
-    let public_url = settings::get(db, settings::SMTP_PUBLIC_URL)
-        .await?
-        .unwrap_or_default();
-    let welcome_notice = settings::get(db, settings::SMTP_WELCOME_NOTICE)
-        .await?
-        .unwrap_or_default();
+    let tls = take(settings::SMTP_TLS);
 
     Ok(SmtpConfig {
-        enabled,
-        host,
-        port,
-        tls,
-        accept_invalid_certs,
-        from,
-        username,
+        enabled: take(settings::SMTP_ENABLED) == "true",
+        host: take(settings::SMTP_HOST),
+        port: take(settings::SMTP_PORT).parse::<u16>().unwrap_or(587),
+        tls: if tls.is_empty() { SmtpTls::StartTls } else { SmtpTls::parse(&tls) },
+        // Anything but the exact stored "true" keeps verification ON.
+        accept_invalid_certs: take(settings::SMTP_TLS_ACCEPT_INVALID_CERTS) == "true",
+        from: take(settings::SMTP_FROM),
+        username: take(settings::SMTP_USERNAME),
         password,
         has_password,
-        public_url,
-        welcome_notice,
+        public_url: take(settings::SMTP_PUBLIC_URL),
+        welcome_notice: take(settings::SMTP_WELCOME_NOTICE),
     })
 }
 
+/// Whether e-mail is switched on AND complete: a server, a sender and the
+/// public address. Links in an e-mail must be absolute — without the public
+/// address a reset link would be a bare path nobody can open.
 pub async fn is_enabled(db: &ConfigDb) -> bool {
-    let enabled = settings::get(db, settings::SMTP_ENABLED)
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|v| v == "true");
-    if !enabled {
+    let keys = [
+        settings::SMTP_ENABLED,
+        settings::SMTP_HOST,
+        settings::SMTP_FROM,
+        settings::SMTP_PUBLIC_URL,
+    ];
+    let Ok(stored) = settings::get_many(db, &keys).await else {
         return false;
-    }
-    let host_ok = settings::get(db, settings::SMTP_HOST)
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|h| !h.trim().is_empty());
-    let from_ok = settings::get(db, settings::SMTP_FROM)
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|f| !f.trim().is_empty());
-    // Links in an e-mail must be absolute: without the public address a
-    // reset link would be a bare path nobody can open.
-    let url_ok = settings::get(db, settings::SMTP_PUBLIC_URL)
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|u| !u.trim().is_empty());
-    host_ok && from_ok && url_ok
+    };
+    let filled = |key: &str| stored.get(key).is_some_and(|v| !v.trim().is_empty());
+    stored.get(settings::SMTP_ENABLED).is_some_and(|v| v == "true")
+        && filled(settings::SMTP_HOST)
+        && filled(settings::SMTP_FROM)
+        && filled(settings::SMTP_PUBLIC_URL)
 }
 
 pub async fn send_now(cfg: &SmtpConfig, msg: &MailMessage) -> Result<()> {
@@ -310,6 +325,9 @@ pub async fn send_now(cfg: &SmtpConfig, msg: &MailMessage) -> Result<()> {
         .from(from_box)
         .to(to_box)
         .subject(&msg.subject)
+        // Said outright instead of left to the library's default: the
+        // bodies are plain text with accented characters.
+        .header(lettre::message::header::ContentType::TEXT_PLAIN)
         .body(msg.body.clone())
         .context("build e-mail message")?;
 
@@ -365,26 +383,146 @@ fn is_loopback_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
 }
 
+/// Whether a failed send is worth trying again: only when the SMTP library
+/// reports something other than a permanent refusal (a timeout, a dropped
+/// connection, a "try later" answer). A message the server refused for good,
+/// or one that could not even be built, is not retried.
+fn is_retryable(err: &anyhow::Error) -> bool {
+    err.chain()
+        .find_map(|e| e.downcast_ref::<lettre::transport::smtp::Error>())
+        .is_some_and(|e| !e.is_permanent())
+}
+
+/// A message waiting for its turn.
+#[derive(Debug)]
+struct Waiting {
+    /// Not before this moment (a retry's delay; "now" for a new message).
+    due: tokio::time::Instant,
+    msg: MailMessage,
+    /// Sends already tried.
+    attempts: u32,
+}
+
+/// The delivery task's waiting list and the spacing rules.
+///
+/// Messages go out in the order they came, except that one whose recipient
+/// was written to less than [`RECIPIENT_SPACING`] ago waits and lets others
+/// pass; and no two messages leave less than [`GLOBAL_SPACING`] apart.
+#[derive(Debug, Default)]
+struct Outbox {
+    waiting: std::collections::VecDeque<Waiting>,
+    last_sent: Option<tokio::time::Instant>,
+    last_to: std::collections::HashMap<String, tokio::time::Instant>,
+}
+
+impl Outbox {
+    fn recipient_key(msg: &MailMessage) -> String {
+        msg.to.trim().to_ascii_lowercase()
+    }
+
+    /// Queue a message; `false` when the list is full (the message is dropped).
+    fn push(&mut self, msg: MailMessage, attempts: u32, due: tokio::time::Instant) -> bool {
+        if self.waiting.len() >= MAX_WAITING {
+            return false;
+        }
+        self.waiting.push_back(Waiting { due, msg, attempts });
+        true
+    }
+
+    /// The earliest moment `w` may leave.
+    fn ready_at(&self, w: &Waiting) -> tokio::time::Instant {
+        let mut at = w.due;
+        if let Some(last) = self.last_sent {
+            at = at.max(last + GLOBAL_SPACING);
+        }
+        if let Some(last) = self.last_to.get(&Self::recipient_key(&w.msg)) {
+            at = at.max(*last + RECIPIENT_SPACING);
+        }
+        at
+    }
+
+    /// The first message that may leave now; otherwise when to look again
+    /// (`None`: nothing is waiting).
+    fn next(&mut self, now: tokio::time::Instant) -> Result<Waiting, Option<tokio::time::Instant>> {
+        let ready = self.waiting.iter().position(|w| self.ready_at(w) <= now);
+        if let Some(w) = ready.and_then(|i| self.waiting.remove(i)) {
+            return Ok(w);
+        }
+        Err(self.waiting.iter().map(|w| self.ready_at(w)).min())
+    }
+
+    /// A send to `msg`'s recipient was just tried (whatever its outcome).
+    fn tried(&mut self, msg: &MailMessage, now: tokio::time::Instant) {
+        self.last_sent = Some(now);
+        self.last_to.retain(|_, at| *at + RECIPIENT_SPACING > now);
+        self.last_to.insert(Self::recipient_key(msg), now);
+    }
+}
+
 pub fn spawn(sink: &MailSink, db: ConfigDb, master_key: MasterKey) -> tokio::task::JoinHandle<()> {
     let rx = sink.take_receiver();
     tokio::spawn(async move {
         let Some(mut rx) = rx else { return };
-        while let Some(msg) = rx.recv().await {
-            let cfg = match load_config(&db, &master_key).await {
-                Ok(c) => c,
-                Err(err) => {
-                    tracing::warn!(error = ?err, "failed to load SMTP config");
+        let mut outbox = Outbox::default();
+        loop {
+            let wake = match outbox.next(tokio::time::Instant::now()) {
+                Ok(w) => {
+                    deliver(&db, &master_key, &mut outbox, w).await;
                     continue;
                 }
+                Err(wake) => wake,
             };
-            if !cfg.enabled {
-                continue;
-            }
-            if let Err(err) = send_now(&cfg, &msg).await {
-                tracing::warn!(to = %msg.to, subject = %msg.subject, error = ?err, "SMTP delivery failed");
+            // Wait for a new message or for the next one's turn.
+            let incoming = match wake {
+                Some(at) => tokio::select! {
+                    m = rx.recv() => Some(m),
+                    _ = tokio::time::sleep_until(at) => None,
+                },
+                None => Some(rx.recv().await),
+            };
+            match incoming {
+                Some(Some(msg)) => {
+                    let (to, subject) = (msg.to.clone(), msg.subject.clone());
+                    if !outbox.push(msg, 0, tokio::time::Instant::now()) {
+                        tracing::warn!(%to, %subject, "too many e-mails waiting; dropping one");
+                    }
+                }
+                // Every sender is gone: nothing more will come.
+                Some(None) => return,
+                None => {}
             }
         }
     })
+}
+
+/// Try one waiting message; put it back for later when the failure may pass.
+async fn deliver(db: &ConfigDb, master_key: &MasterKey, outbox: &mut Outbox, w: Waiting) {
+    let cfg = match load_config(db, master_key).await {
+        Ok(c) => c,
+        Err(err) => {
+            tracing::warn!(error = ?err, "failed to load SMTP config");
+            return;
+        }
+    };
+    if !cfg.enabled {
+        return;
+    }
+    let result = send_now(&cfg, &w.msg).await;
+    let now = tokio::time::Instant::now();
+    outbox.tried(&w.msg, now);
+    let Err(err) = result else { return };
+    let attempts = w.attempts + 1;
+    let (to, subject) = (w.msg.to.clone(), w.msg.subject.clone());
+    if is_retryable(&err) && attempts < MAX_ATTEMPTS {
+        let wait = RETRY_DELAYS[(attempts as usize - 1).min(RETRY_DELAYS.len() - 1)];
+        tracing::warn!(%to, %subject, attempts, retry_in_secs = wait.as_secs(), error = ?err,
+            "SMTP delivery failed; will try again");
+        if !outbox.push(w.msg, attempts, now + wait) {
+            tracing::warn!(%to, %subject, "too many e-mails waiting; giving up on one");
+        }
+    } else {
+        tracing::warn!(%to, %subject, attempts, error = ?err, "SMTP delivery failed; e-mail lost");
+    }
 }
 
 #[cfg(test)]
@@ -423,5 +561,109 @@ mod tests {
             portal_link("", "/apps", "/admin/reset-password?token=abc"),
             "/apps/admin/reset-password?token=abc"
         );
+    }
+
+    fn mail(to: &str) -> MailMessage {
+        MailMessage { to: to.into(), subject: "s".into(), body: "b".into() }
+    }
+
+    /// Two messages to one address leave a minute apart; a message to
+    /// someone else passes in between, after the short global pause.
+    #[test]
+    fn outbox_spaces_messages_per_recipient_and_globally() {
+        let t0 = tokio::time::Instant::now();
+        let mut ob = Outbox::default();
+        assert!(ob.push(mail("ana@example.org"), 0, t0));
+        assert!(ob.push(mail("Ana@Example.org "), 0, t0));
+        assert!(ob.push(mail("bia@example.org"), 0, t0));
+
+        let first = ob.next(t0).expect("first leaves at once");
+        assert_eq!(first.msg.to, "ana@example.org");
+        ob.tried(&first.msg, t0);
+
+        // Nothing may leave yet: the global pause.
+        assert_eq!(ob.next(t0).unwrap_err(), Some(t0 + GLOBAL_SPACING));
+        // After it, the message to the OTHER address goes first.
+        let t1 = t0 + GLOBAL_SPACING;
+        let second = ob.next(t1).expect("other recipient passes");
+        assert_eq!(second.msg.to, "bia@example.org");
+        ob.tried(&second.msg, t1);
+
+        // The second message to the first address waits its full minute.
+        assert_eq!(ob.next(t1 + GLOBAL_SPACING).unwrap_err(), Some(t0 + RECIPIENT_SPACING));
+        let third = ob.next(t0 + RECIPIENT_SPACING).expect("same recipient, a minute later");
+        assert_eq!(third.msg.to, "Ana@Example.org ");
+        ob.tried(&third.msg, t0 + RECIPIENT_SPACING);
+        assert_eq!(ob.next(t0 + RECIPIENT_SPACING).unwrap_err(), None);
+    }
+
+    /// A retry is not offered before its delay, and the list is bounded.
+    #[test]
+    fn outbox_honours_retry_delay_and_its_bound() {
+        let t0 = tokio::time::Instant::now();
+        let mut ob = Outbox::default();
+        assert!(ob.push(mail("ana@example.org"), 1, t0 + RETRY_DELAYS[0]));
+        assert_eq!(ob.next(t0).unwrap_err(), Some(t0 + RETRY_DELAYS[0]));
+        assert_eq!(ob.next(t0 + RETRY_DELAYS[0]).unwrap().attempts, 1);
+
+        for i in 0..MAX_WAITING {
+            assert!(ob.push(mail(&format!("u{i}@example.org")), 0, t0));
+        }
+        assert!(!ob.push(mail("one-too-many@example.org"), 0, t0));
+    }
+
+    /// A full queue says so instead of dropping silently.
+    #[tokio::test]
+    async fn a_full_queue_reports_the_message_was_not_queued() {
+        let sink = MailSink::default();
+        for _ in 0..QUEUE_DEPTH {
+            assert!(sink.send(mail("ana@example.org")));
+        }
+        assert!(!sink.send(mail("ana@example.org")));
+    }
+
+    /// Only failures that may pass are tried again.
+    #[test]
+    fn only_passing_failures_are_retried() {
+        assert!(!is_retryable(&anyhow!("SMTP host or sender address is missing")));
+    }
+
+    /// The settings are read together, and e-mail counts as on only when
+    /// switched on AND complete.
+    #[tokio::test]
+    async fn config_is_loaded_in_one_read_and_needs_every_part() {
+        let db = ConfigDb::Sqlite(crate::db::open_memory().await.unwrap());
+        let key = MasterKey::parse(&"ab".repeat(32)).unwrap();
+        assert!(!is_enabled(&db).await);
+        let cfg = load_config(&db, &key).await.unwrap();
+        assert!(!cfg.enabled && cfg.port == 587 && cfg.tls == SmtpTls::StartTls);
+
+        let enc = encrypt_secret(&key, "pw").unwrap();
+        settings::set_many(
+            &db,
+            &[
+                (settings::SMTP_ENABLED, "true"),
+                (settings::SMTP_HOST, "relay.example.org"),
+                (settings::SMTP_PORT, "2525"),
+                (settings::SMTP_TLS, "tls"),
+                (settings::SMTP_TLS_ACCEPT_INVALID_CERTS, "true"),
+                (settings::SMTP_FROM, "portal@example.org"),
+                (settings::SMTP_PASSWORD_ENC, &enc),
+            ],
+            Some("root"),
+        )
+        .await
+        .unwrap();
+        // No public address yet: not enabled.
+        assert!(!is_enabled(&db).await);
+        settings::set(&db, settings::SMTP_PUBLIC_URL, "https://portal.example.org", None)
+            .await
+            .unwrap();
+        assert!(is_enabled(&db).await);
+
+        let cfg = load_config(&db, &key).await.unwrap();
+        assert!(cfg.enabled && cfg.accept_invalid_certs && cfg.has_password);
+        assert_eq!((cfg.host.as_str(), cfg.port, cfg.tls), ("relay.example.org", 2525, SmtpTls::Tls));
+        assert_eq!(cfg.password.as_str(), "pw");
     }
 }

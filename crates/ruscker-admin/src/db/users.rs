@@ -1214,20 +1214,59 @@ pub async fn create_with_profile(
     profile: ProfileInput<'_>,
     actor: Option<&str>,
 ) -> Result<()> {
-    fn norm(s: Option<&str>) -> Option<&str> {
-        s.map(str::trim).filter(|v| !v.is_empty())
+    let user = prepare_new_user(username, password, role, must_change, groups, profile, None, actor)
+        .await?;
+    match db {
+        ConfigDb::Sqlite(pool) => {
+            let mut tx = pool.begin().await.context("begin user tx")?;
+            insert_prepared_sqlite(&mut tx, &user).await?;
+            tx.commit().await.context("commit user create")?;
+        }
+        ConfigDb::Postgres(pool) => {
+            let mut tx = pool.begin().await.context("begin user tx")?;
+            insert_prepared_pg(&mut tx, &user).await?;
+            tx.commit().await.context("commit user create")?;
+        }
     }
-    let username = normalize_username(username);
-    let setor = norm(profile.setor);
-    let email = profile.email.and_then(normalize_email);
-    let celular = norm(profile.celular);
-    // The initial profile gets its own `user.profile` audit row, written in
-    // the creation transaction, so the log shows the first e-mail an account
-    // had (`user.create` records only the role). No row when nothing was
-    // filled in.
-    let profile_diff = (setor.is_some() || email.is_some() || celular.is_some()).then(|| {
-        serde_json::json!({ "setor": setor, "email": email, "celular": celular }).to_string()
-    });
+    Ok(())
+}
+
+/// A new account ready to be written: everything normalized and the
+/// password already hashed, so the insert can run inside a transaction that
+/// also does something else (approving an access request) without the slow
+/// hash holding the database's write lock.
+#[derive(Debug, Clone)]
+pub struct PreparedUser {
+    id: String,
+    pub username: String,
+    hash: String,
+    role: Role,
+    must_change: bool,
+    groups: String,
+    setor: Option<String>,
+    email: Option<String>,
+    celular: Option<String>,
+    full_name: Option<String>,
+    actor: Option<String>,
+    now: DateTime<Utc>,
+}
+
+/// Normalize the fields of a new account and hash its password (see
+/// [`PreparedUser`]). `full_name` is cleaned as [`clean_full_name`] does.
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_new_user(
+    username: &str,
+    password: &str,
+    role: Role,
+    must_change: bool,
+    groups: &[String],
+    profile: ProfileInput<'_>,
+    full_name: Option<&str>,
+    actor: Option<&str>,
+) -> Result<PreparedUser> {
+    fn norm(s: Option<&str>) -> Option<String> {
+        s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+    }
     // argon2id hashing is CPU-bound — blocking pool, not a tokio
     // worker (#744).
     let hash = {
@@ -1236,93 +1275,154 @@ pub async fn create_with_profile(
             .await
             .context("password hash task")??
     };
-    let groups = join_groups(groups);
-    let now = Utc::now();
-    let id = uuid::Uuid::new_v4().to_string();
+    Ok(PreparedUser {
+        id: uuid::Uuid::new_v4().to_string(),
+        username: normalize_username(username),
+        hash,
+        role,
+        must_change,
+        groups: join_groups(groups),
+        setor: norm(profile.setor),
+        email: profile.email.and_then(normalize_email),
+        celular: norm(profile.celular),
+        full_name: full_name.and_then(clean_full_name),
+        actor: actor.map(str::to_string),
+        now: Utc::now(),
+    })
+}
 
-    match db {
-        ConfigDb::Sqlite(pool) => {
-            let mut tx = pool.begin().await.context("begin user tx")?;
-            sqlx::query(
-                "INSERT INTO users
-                   (id, username, password_hash, role, must_change_password,
-                    groups, setor, email, celular, created_at, updated_at, created_by,
-                    initial_password_expires_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&id)
-            .bind(&username)
-            .bind(&hash)
-            .bind(role.as_str())
-            .bind(must_change as i64)
-            .bind(&groups)
-            .bind(setor)
-            .bind(&email)
-            .bind(celular)
-            .bind(now)
-            .bind(now)
-            .bind(actor)
-            .bind(initial_password_expiry(must_change, now))
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("insert user {username}"))?;
-            audit(&mut tx, actor, "user.create", &username, &role, now).await?;
-            if let Some(diff) = &profile_diff {
-                sqlx::query(
-                    "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
-                     VALUES (?, 'user.profile', ?, ?, ?)",
-                )
-                .bind(actor)
-                .bind(format!("user:{username}"))
-                .bind(diff)
-                .bind(now)
-                .execute(&mut *tx)
-                .await
-                .context("audit initial profile")?;
-            }
-            tx.commit().await.context("commit user create")?;
-        }
-        ConfigDb::Postgres(pool) => {
-            let mut tx = pool.begin().await.context("begin user tx")?;
-            sqlx::query(
-                "INSERT INTO users
-                   (id, username, password_hash, role, must_change_password,
-                    groups, setor, email, celular, created_at, updated_at, created_by,
-                    initial_password_expires_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
-            )
-            .bind(&id)
-            .bind(&username)
-            .bind(&hash)
-            .bind(role.as_str())
-            .bind(must_change)
-            .bind(&groups)
-            .bind(setor)
-            .bind(&email)
-            .bind(celular)
-            .bind(now)
-            .bind(now)
-            .bind(actor)
-            .bind(initial_password_expiry(must_change, now))
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("insert user {username}"))?;
-            audit_pg(&mut tx, actor, "user.create", &username, &role, now).await?;
-            if let Some(diff) = &profile_diff {
-                sqlx::query(
-                    "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
-                     VALUES ($1, 'user.profile', $2, $3, $4)",
-                )
-                .bind(actor)
-                .bind(format!("user:{username}"))
-                .bind(diff)
-                .bind(now)
-                .execute(&mut *tx)
-                .await
-                .context("audit initial profile")?;
-            }
-            tx.commit().await.context("commit user create")?;
-        }
+impl PreparedUser {
+    /// The initial profile gets its own `user.profile` audit row, written in
+    /// the creation transaction, so the log shows the first e-mail an account
+    /// had (`user.create` records only the role). No row when nothing was
+    /// filled in.
+    fn profile_diff(&self) -> Option<String> {
+        (self.setor.is_some() || self.email.is_some() || self.celular.is_some()).then(|| {
+            serde_json::json!({ "setor": self.setor, "email": self.email, "celular": self.celular })
+                .to_string()
+        })
+    }
+}
+
+/// Insert a [`PreparedUser`] and its audit rows inside the caller's
+/// transaction (SQLite). Fails when the username is taken.
+pub(crate) async fn insert_prepared_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    u: &PreparedUser,
+) -> Result<()> {
+    let actor = u.actor.as_deref();
+    let target = format!("user:{}", u.username);
+    sqlx::query(
+        "INSERT INTO users
+           (id, username, password_hash, role, must_change_password,
+            groups, setor, email, celular, created_at, updated_at, created_by,
+            initial_password_expires_at, full_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&u.id)
+    .bind(&u.username)
+    .bind(&u.hash)
+    .bind(u.role.as_str())
+    .bind(u.must_change as i64)
+    .bind(&u.groups)
+    .bind(&u.setor)
+    .bind(&u.email)
+    .bind(&u.celular)
+    .bind(u.now)
+    .bind(u.now)
+    .bind(actor)
+    .bind(initial_password_expiry(u.must_change, u.now))
+    .bind(&u.full_name)
+    .execute(&mut **tx)
+    .await
+    .with_context(|| format!("insert user {}", u.username))?;
+    audit(tx, actor, "user.create", &u.username, &u.role, u.now).await?;
+    if let Some(diff) = u.profile_diff() {
+        sqlx::query(
+            "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+             VALUES (?, 'user.profile', ?, ?, ?)",
+        )
+        .bind(actor)
+        .bind(&target)
+        .bind(diff)
+        .bind(u.now)
+        .execute(&mut **tx)
+        .await
+        .context("audit initial profile")?;
+    }
+    if let Some(name) = &u.full_name {
+        sqlx::query(
+            "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+             VALUES (?, 'user.full-name', ?, ?, ?)",
+        )
+        .bind(actor)
+        .bind(&target)
+        .bind(serde_json::json!({ "full_name": name }).to_string())
+        .bind(u.now)
+        .execute(&mut **tx)
+        .await
+        .context("audit initial full name")?;
+    }
+    Ok(())
+}
+
+/// Postgres twin of [`insert_prepared_sqlite`].
+pub(crate) async fn insert_prepared_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    u: &PreparedUser,
+) -> Result<()> {
+    let actor = u.actor.as_deref();
+    let target = format!("user:{}", u.username);
+    sqlx::query(
+        "INSERT INTO users
+           (id, username, password_hash, role, must_change_password,
+            groups, setor, email, celular, created_at, updated_at, created_by,
+            initial_password_expires_at, full_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+    )
+    .bind(&u.id)
+    .bind(&u.username)
+    .bind(&u.hash)
+    .bind(u.role.as_str())
+    .bind(u.must_change)
+    .bind(&u.groups)
+    .bind(&u.setor)
+    .bind(&u.email)
+    .bind(&u.celular)
+    .bind(u.now)
+    .bind(u.now)
+    .bind(actor)
+    .bind(initial_password_expiry(u.must_change, u.now))
+    .bind(&u.full_name)
+    .execute(&mut **tx)
+    .await
+    .with_context(|| format!("insert user {}", u.username))?;
+    audit_pg(tx, actor, "user.create", &u.username, &u.role, u.now).await?;
+    if let Some(diff) = u.profile_diff() {
+        sqlx::query(
+            "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+             VALUES ($1, 'user.profile', $2, $3, $4)",
+        )
+        .bind(actor)
+        .bind(&target)
+        .bind(diff)
+        .bind(u.now)
+        .execute(&mut **tx)
+        .await
+        .context("audit initial profile")?;
+    }
+    if let Some(name) = &u.full_name {
+        sqlx::query(
+            "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+             VALUES ($1, 'user.full-name', $2, $3, $4)",
+        )
+        .bind(actor)
+        .bind(&target)
+        .bind(serde_json::json!({ "full_name": name }).to_string())
+        .bind(u.now)
+        .execute(&mut **tx)
+        .await
+        .context("audit initial full name")?;
     }
     Ok(())
 }
@@ -1566,6 +1666,7 @@ async fn update_account_inner(
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin account update")?;
             claim_sqlite(&mut tx, &username, snapshot).await?;
+            close_links_on_email_change_sqlite(&mut tx, &username, email.as_deref(), now).await?;
             // A role change ends the account's sessions: decided HERE, on the
             // stored role inside this transaction, not on a role the page
             // read earlier (Codex review of #1123: a concurrent promotion
@@ -1648,6 +1749,7 @@ async fn update_account_inner(
                 .await
                 .context("acquire admin-mutation lock")?;
             claim_pg(&mut tx, &username, snapshot).await?;
+            close_links_on_email_change_pg(&mut tx, &username, email.as_deref(), now).await?;
             sqlx::query("UPDATE users SET auth_epoch = auth_epoch + 1 WHERE username = $1 AND lower(role) <> $2")
                 .bind(&username)
                 .bind(update.role.as_str())
@@ -1839,71 +1941,93 @@ async fn set_groups_inner(
 ) -> Result<()> {
     let username = normalize_username(username);
     let groups = join_groups(groups);
-    let now = Utc::now();
-    let target = format!("user:{username}");
-    let diff = serde_json::json!({ "groups": groups }).to_string();
-
     match db {
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin groups tx")?;
-            claim_sqlite(&mut tx, &username, snapshot).await?;
-            let res = sqlx::query("UPDATE users SET groups = ?, updated_at = ? WHERE username = ?")
-                .bind(&groups)
-                .bind(now)
-                .bind(&username)
-                .execute(&mut *tx)
-                .await
-                .with_context(|| format!("set groups for {username}"))?;
-            if res.rows_affected() == 0 {
-                anyhow::bail!("user {username} not found");
-            }
-            // Leaving a group drops the group roles held there (#1067), in
-            // this same transaction — every membership writer passes here.
-            crate::db::group_roles::prune_memberships_sqlite(&mut tx, &username, &groups, actor, now)
-                .await?;
-            sqlx::query(
-                "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
-                 VALUES (?, 'user.groups', ?, ?, ?)",
-            )
-            .bind(actor)
-            .bind(&target)
-            .bind(&diff)
-            .bind(now)
-            .execute(&mut *tx)
-            .await
-            .context("audit groups change")?;
+            apply_groups_sqlite(&mut tx, &username, &groups, actor, snapshot).await?;
             tx.commit().await.context("commit groups change")?;
         }
         ConfigDb::Postgres(pool) => {
             let mut tx = pool.begin().await.context("begin groups tx")?;
-            claim_pg(&mut tx, &username, snapshot).await?;
-            let res =
-                sqlx::query("UPDATE users SET groups = $1, updated_at = $2 WHERE username = $3")
-                    .bind(&groups)
-                    .bind(now)
-                    .bind(&username)
-                    .execute(&mut *tx)
-                    .await
-                    .with_context(|| format!("set groups for {username}"))?;
-            if res.rows_affected() == 0 {
-                anyhow::bail!("user {username} not found");
-            }
-            crate::db::group_roles::prune_memberships_postgres(&mut tx, &username, &groups, actor, now)
-                .await?;
-            sqlx::query(
-                "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
-                 VALUES ($1, 'user.groups', $2, $3, $4)",
-            )
-            .bind(actor)
-            .bind(&target)
-            .bind(&diff)
-            .bind(now)
-            .execute(&mut *tx)
-            .await
-            .context("audit groups change")?;
+            apply_groups_pg(&mut tx, &username, &groups, actor, snapshot).await?;
             tx.commit().await.context("commit groups change")?;
         }
     }
+    Ok(())
+}
+
+/// The membership write of [`set_groups`], inside the caller's transaction
+/// (SQLite): snapshot claim first, then the groups, the group roles that go
+/// with a group that was left, and the audit row. `username` is normalized
+/// and `groups` already joined ([`join_groups`]).
+pub(crate) async fn apply_groups_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    username: &str,
+    groups: &str,
+    actor: Option<&str>,
+    snapshot: Option<&AccountSnapshot>,
+) -> Result<()> {
+    let now = Utc::now();
+    claim_sqlite(tx, username, snapshot).await?;
+    let res = sqlx::query("UPDATE users SET groups = ?, updated_at = ? WHERE username = ?")
+        .bind(groups)
+        .bind(now)
+        .bind(username)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("set groups for {username}"))?;
+    if res.rows_affected() == 0 {
+        anyhow::bail!("user {username} not found");
+    }
+    // Leaving a group drops the group roles held there (#1067), in
+    // this same transaction — every membership writer passes here.
+    crate::db::group_roles::prune_memberships_sqlite(tx, username, groups, actor, now).await?;
+    sqlx::query(
+        "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+         VALUES (?, 'user.groups', ?, ?, ?)",
+    )
+    .bind(actor)
+    .bind(format!("user:{username}"))
+    .bind(serde_json::json!({ "groups": groups }).to_string())
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .context("audit groups change")?;
+    Ok(())
+}
+
+/// Postgres twin of [`apply_groups_sqlite`].
+pub(crate) async fn apply_groups_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    username: &str,
+    groups: &str,
+    actor: Option<&str>,
+    snapshot: Option<&AccountSnapshot>,
+) -> Result<()> {
+    let now = Utc::now();
+    claim_pg(tx, username, snapshot).await?;
+    let res = sqlx::query("UPDATE users SET groups = $1, updated_at = $2 WHERE username = $3")
+        .bind(groups)
+        .bind(now)
+        .bind(username)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("set groups for {username}"))?;
+    if res.rows_affected() == 0 {
+        anyhow::bail!("user {username} not found");
+    }
+    crate::db::group_roles::prune_memberships_postgres(tx, username, groups, actor, now).await?;
+    sqlx::query(
+        "INSERT INTO audit_log (actor, action, target, diff_json, occurred_at)
+         VALUES ($1, 'user.groups', $2, $3, $4)",
+    )
+    .bind(actor)
+    .bind(format!("user:{username}"))
+    .bind(serde_json::json!({ "groups": groups }).to_string())
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .context("audit groups change")?;
     Ok(())
 }
 
@@ -2100,6 +2224,7 @@ async fn update_profile_inner(
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin profile tx")?;
             claim_sqlite(&mut tx, &username, snapshot).await?;
+            close_links_on_email_change_sqlite(&mut tx, &username, email.as_deref(), now).await?;
             let res = sqlx::query(
                 "UPDATE users SET setor = ?, email = ?, celular = ?, updated_at = ? WHERE username = ?",
             )
@@ -2130,6 +2255,7 @@ async fn update_profile_inner(
         ConfigDb::Postgres(pool) => {
             let mut tx = pool.begin().await.context("begin profile tx")?;
             claim_pg(&mut tx, &username, snapshot).await?;
+            close_links_on_email_change_pg(&mut tx, &username, email.as_deref(), now).await?;
             let res = sqlx::query(
                 "UPDATE users SET setor = $1, email = $2, celular = $3, updated_at = $4 WHERE username = $5",
             )
@@ -2158,6 +2284,63 @@ async fn update_profile_inner(
             tx.commit().await.context("commit profile change")?;
         }
     }
+    Ok(())
+}
+
+/// A new e-mail address closes the account's unused recovery links.
+///
+/// A link is bound to the address it was sent to, so it already stops
+/// working when the address changes — but it would work AGAIN if the old
+/// address were put back within the link's lifetime. Closing the links at
+/// the change makes that final. Runs inside the transaction that changes the
+/// address, BEFORE that write (it compares with the stored value); nothing
+/// happens when the address stays the same.
+pub(crate) async fn close_links_on_email_change_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    username: &str,
+    new_email: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE password_reset_tokens SET used_at = ?
+          WHERE used_at IS NULL
+            AND user_id IN (SELECT id FROM users WHERE username = ? AND email IS NOT ?)",
+    )
+    .bind(now)
+    .bind(username)
+    .bind(new_email)
+    .execute(&mut **tx)
+    .await
+    .context("close reset links on e-mail change")?;
+    Ok(())
+}
+
+/// Postgres twin of [`close_links_on_email_change_sqlite`]. It locks the
+/// ACCOUNT row first — the order every writer of reset links follows
+/// (account, then links) — so it cannot deadlock with a link being redeemed.
+pub(crate) async fn close_links_on_email_change_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    username: &str,
+    new_email: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query("SELECT id FROM users WHERE username = $1 FOR UPDATE")
+        .bind(username)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("lock account before closing reset links")?;
+    sqlx::query(
+        "UPDATE password_reset_tokens SET used_at = $1
+          WHERE used_at IS NULL
+            AND user_id IN (SELECT id FROM users
+                             WHERE username = $2 AND email IS DISTINCT FROM $3)",
+    )
+    .bind(now)
+    .bind(username)
+    .bind(new_email)
+    .execute(&mut **tx)
+    .await
+    .context("close reset links on e-mail change")?;
     Ok(())
 }
 
@@ -2217,6 +2400,8 @@ async fn delete_inner(
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin user delete")?;
             claim_sqlite(&mut tx, &username, snapshot).await?;
+            crate::db::access_requests::close_for_deleted_account_sqlite(&mut tx, &username, actor, now)
+                .await?;
             // Conditional so it can never delete the last admin (#872).
             // `user_mfa_grants.username` has ON DELETE CASCADE, so this
             // already-audited user deletion revokes grants atomically without
@@ -2261,6 +2446,8 @@ async fn delete_inner(
                 .await
                 .context("acquire admin-mutation lock")?;
             claim_pg(&mut tx, &username, snapshot).await?;
+            crate::db::access_requests::close_for_deleted_account_pg(&mut tx, &username, actor, now)
+                .await?;
             let res = sqlx::query(
                 "DELETE FROM users WHERE username = $1
                    AND (lower(role) <> 'admin'

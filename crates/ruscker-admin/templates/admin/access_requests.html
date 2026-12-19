@@ -10,12 +10,13 @@
   </div>
 </div>
 
-{% if flash == "scope-groups" || flash == "exists" || flash == "email-exists" || flash == "stale" %}
+{% if flash == "scope-groups" || flash == "exists" || flash == "email-exists" || flash == "stale" || flash == "gone" %}
   <div class="admin-login-error mb-3" role="alert">
     <i class="ti ti-alert-circle" aria-hidden="true"></i>
     {% if flash == "scope-groups" %}{{ self.t("admin-req-flash-scope-groups") }}
     {% else if flash == "exists" %}{{ self.t("admin-req-flash-exists") }}
     {% else if flash == "email-exists" %}{{ self.t("admin-req-flash-email-exists") }}
+    {% else if flash == "gone" %}{{ self.t("admin-req-flash-gone") }}
     {% else %}{{ self.t("admin-req-flash-stale") }}{% endif %}
   </div>
 {% else if flash != "" %}
@@ -36,7 +37,7 @@
       {{ self.t("admin-req-new-account-title") }}
     </div>
     <p class="text-xs text-[color:var(--text-muted)] mt-1">
-      {% if acct.mailed %}{{ self.t("admin-req-new-account-mailed") }}{% else %}{{ self.t("admin-req-new-account-not-mailed") }}{% endif %}
+      {% if acct.mail_queued %}{{ self.t("admin-req-new-account-mailed") }}{% else %}{{ self.t("admin-req-new-account-not-mailed") }}{% endif %}
     </p>
     <div class="dash-mono text-sm mt-2" style="display:grid;grid-template-columns:auto 1fr;gap:4px 12px;user-select:all">
       <span class="text-[color:var(--text-muted)]">{{ self.t("admin-req-new-account-username") }}</span><span>{{ acct.username }}</span>
@@ -49,6 +50,20 @@
 {% endif %}
 
 {% include "admin/_kpi_band.html" %}
+
+{# Two parts of the queue, each paged by the database. #}
+<nav class="flex items-center gap-2 mb-3 text-xs" aria-label="{{ self.t("admin-req-title") }}">
+  <a class="admin-nav-link{% if view == "pending" %} is-active{% endif %}" style="width:auto"
+     {% if view == "pending" %}aria-current="page"{% endif %}
+     href="{{ base }}/admin/access-requests">
+    <i class="ti ti-clock" aria-hidden="true"></i> {{ self.t("admin-req-view-pending") }} ({{ pending_count }})
+  </a>
+  <a class="admin-nav-link{% if view == "reviewed" %} is-active{% endif %}" style="width:auto"
+     {% if view == "reviewed" %}aria-current="page"{% endif %}
+     href="{{ base }}/admin/access-requests?view=reviewed">
+    <i class="ti ti-history" aria-hidden="true"></i> {{ self.t("admin-req-view-reviewed") }} ({{ reviewed_count }})
+  </a>
+</nav>
 
 {% if requests.is_empty() %}
   <div class="text-sm text-[color:var(--text-muted)]" style="padding:24px;background:var(--surface);border:0.5px solid var(--border);border-radius:12px">
@@ -79,7 +94,7 @@
           <td class="text-xs" style="max-width:280px;white-space:pre-wrap">{{ r.justification }}</td>
           <td>
             <span class="pill {% if r.status.as_str() == "approved" %}pill-state-active{% else %}pill-state-inactive{% endif %}">
-              {{ r.status.as_str() }}
+              {{ self.status_label(r.status) }}
             </span>
             {% if let Some(by) = r.reviewed_by %}
               <div class="text-[11px] text-[color:var(--text-faint)] mt-1">{{ by }}</div>
@@ -106,7 +121,7 @@
                 </form>
               </div>
             {% else %}
-              {% if let Some(note) = r.review_note %}<span class="text-xs text-[color:var(--text-muted)]">{{ note }}</span>{% endif %}
+              {% if let Some(note) = r.review_note %}<span class="text-xs text-[color:var(--text-muted)]">{{ self.note_label(note) }}</span>{% endif %}
             {% endif %}
           </td>
         </tr>
@@ -114,5 +129,22 @@
       </tbody>
     </table>
   </div>
+  {% if pages > 1 %}
+  <div class="flex items-center gap-3 mt-3 text-xs text-[color:var(--text-muted)]" style="flex-wrap:wrap">
+    {% if page > 1 %}
+      <a class="admin-nav-link" style="width:auto"
+         href="{{ base }}/admin/access-requests?view={{ view }}&amp;page={{ page - 1 }}">
+        <i class="ti ti-chevron-left" aria-hidden="true"></i> {{ self.t("admin-users-prev") }}
+      </a>
+    {% endif %}
+    <span aria-live="polite" aria-atomic="true">{{ self.pager_status() }}</span>
+    {% if page < pages %}
+      <a class="admin-nav-link" style="width:auto"
+         href="{{ base }}/admin/access-requests?view={{ view }}&amp;page={{ page + 1 }}">
+        {{ self.t("admin-users-next") }} <i class="ti ti-chevron-right" aria-hidden="true"></i>
+      </a>
+    {% endif %}
+  </div>
+  {% endif %}
 {% endif %}
 {% endblock %}

@@ -72,7 +72,7 @@
     {% if !authenticated %}
       <label class="admin-login-field">
         <span class="admin-login-label">{{ self.t("req-access-username") }}</span>
-        <input type="text" name="username" required autofocus autocapitalize="none" placeholder="nome.usuario">
+        <input type="text" name="username" required autofocus autocapitalize="none" maxlength="64" placeholder="{{ self.t("req-access-username-ph") }}">
       </label>
       <label class="admin-login-field">
         <span class="admin-login-label">{{ self.t("req-access-fullname") }}</span>
@@ -80,7 +80,7 @@
       </label>
       <label class="admin-login-field">
         <span class="admin-login-label">{{ self.t("req-access-email") }}</span>
-        <input type="email" name="email" required autocapitalize="none" placeholder="voce@exemplo.org">
+        <input type="email" name="email" required autocapitalize="none" placeholder="{{ self.t("req-access-email-ph") }}">
       </label>
       <label class="admin-login-field">
         <span class="admin-login-label">{{ self.t("req-access-setor") }}</span>

@@ -1665,6 +1665,7 @@ mod tests {
             admin_sessions: Arc::new(crate::auth::InMemoryAdminSessionStore::default()),
             log_buffer: None,
             login_limiter: Arc::new(crate::auth::LoginRateLimiter::default_policy()),
+            public_forms: Default::default(),
             api_limiter: Arc::new(crate::ratelimit::ApiRateLimiter::new()),
             db: None,
             images_dir: None,

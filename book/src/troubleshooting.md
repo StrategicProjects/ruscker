@@ -164,15 +164,15 @@ throttle's own memory, which also covers the token form.
 
 ## The test e-mail fails, or is "accepted" and never arrives
 
-Save the settings first, then **System → Send test e-mail**. The page only
-says whether the server accepted the message or the test failed; the reason
-of a failure, when there is one to show, is in the process log — the **Logs**
-tab of the instance that tried to send.
+Save the settings first, then **System → Send test e-mail**. The page says
+whether the server accepted the message; when the test fails, the reason the
+mail library reported is shown under the message (and in the process log —
+the **Logs** tab of the instance that tried to send).
 
 | What you see | What it means | What to do |
 |---|---|---|
 | The settings are refused when saving | Enabling needs the public portal URL, the server and the sender. The URL must be `https://` (plain `http://` only for the machine itself), match the portal's base path, and carry no user, query or fragment; the port must be 1–65535; storing a password needs `RUSCKER_MASTER_KEY`. | Fix the field the message names; the sender is a plain address or `Name <address>`. |
-| `invalid peer certificate` in **Logs** | The server's certificate cannot be verified: expired, self-signed, or issued for another name than the one you typed. | Use the name the certificate was issued for. If the relay is inside your own network and cannot be fixed, tick **Accept an invalid server certificate** — the connection stays encrypted, the server is no longer authenticated. |
+| `invalid peer certificate` | The server's certificate cannot be verified: expired, self-signed, or issued for another name than the one you typed. | Use the name the certificate was issued for. If the relay is inside your own network and cannot be fixed, tick **Accept an invalid server certificate** — the connection stays encrypted, the server is no longer authenticated. |
 | A timeout | The machine running Ruscker cannot reach that server and port. | Test from that machine (`nc -vz host 587`); relays often accept connections only from certain networks. |
 | The server refuses the sign-in | Wrong user or password. | Type them again and save. |
 | The test fails before reaching the server | The stored password can no longer be decrypted: `RUSCKER_MASTER_KEY` is missing or is not the one it was saved with. | Restore the key, or type the password again and save. |
@@ -188,8 +188,11 @@ issued for that account in the last three minutes, even if it never arrived.
 (With e-mail disabled the page does not exist at all, and too many
 submissions get "too many attempts".) Check the address under **Users**, and
 the process log for a failed delivery. A link works once and for 30 minutes;
-a password or role change cancels it, and it only works while the account
-still has the e-mail address the link was sent to.
+a password or role change cancels it, and so does a change of the account's
+e-mail address (putting the old address back does not bring the link back).
+Messages are spaced out: a second message to the same address leaves at
+least a minute after the first, and a send that failed for a passing reason
+is tried again after 30 seconds and after two minutes.
 
 ## "Your first password has expired"
 

@@ -25,6 +25,7 @@ async fn state_with_db() -> (AppState, sqlx::SqlitePool) {
         admin_sessions: Arc::new(ruscker_admin::auth::InMemoryAdminSessionStore::default()),
         log_buffer: None,
         login_limiter: Arc::new(ruscker_admin::auth::LoginRateLimiter::default_policy()),
+        public_forms: Default::default(),
         api_limiter: Arc::new(ruscker_admin::ratelimit::ApiRateLimiter::new()),
         db: Some(ConfigDb::Sqlite(pool.clone())),
         images_dir: None,

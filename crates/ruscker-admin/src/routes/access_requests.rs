@@ -177,6 +177,15 @@ async fn public_submit(
     };
     let email = email.as_str();
     let justification = form.justification.trim();
+    // Control characters have no place in these fields (and a NUL cannot be
+    // stored as text by Postgres): refused here, for every username alike.
+    let has_control = |text: &str| text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
+    if [form.full_name.as_str(), form.setor.as_str(), form.groups.as_str(), justification]
+        .into_iter()
+        .any(has_control)
+    {
+        return render_page(false, "bad-justification", StatusCode::BAD_REQUEST).await;
+    }
     if justification.is_empty()
         || justification.chars().count() > MAX_TEXT_CHARS
         || form.full_name.chars().count() > 200
@@ -213,13 +222,51 @@ async fn public_submit(
         return too_many(std::time::Duration::from_secs(600)).await;
     }
 
-    // Avoid enumerating existing usernames or pending requests: if already
-    // taken/pending, still return the generic "submitted" confirmation.
-    let exists_user = db::users::fetch(db, &username).await.ok().flatten().is_some();
-    if exists_user {
-        return render_page(true, "", StatusCode::OK).await;
-    }
+    // Everything that depends on WHETHER the username or the address is
+    // already known — the account lookup, storing the request, the receipt
+    // — runs in a task of its own, and the page answers "submitted" without
+    // waiting for it: the same answer, after the same work, for a username
+    // that exists and for one that does not.
+    let task_state = state.clone();
+    let request = PublicRequest {
+        username,
+        full_name: form.full_name.clone(),
+        email: email.to_string(),
+        setor: form.setor.clone(),
+        groups,
+        justification: justification.to_string(),
+    };
+    tokio::spawn(async move {
+        store_public_request(&task_state, loc, request).await;
+    });
 
+    render_page(true, "", StatusCode::OK).await
+}
+
+/// A validated public request, owned so it can outlive the HTTP exchange.
+struct PublicRequest {
+    username: String,
+    full_name: String,
+    email: String,
+    setor: String,
+    groups: Vec<String>,
+    justification: String,
+}
+
+/// Store a public request unless its username already has an account, and
+/// acknowledge it by e-mail. Nothing here reaches the person who submitted
+/// the form except that receipt.
+async fn store_public_request(state: &AppState, loc: Locale, req: PublicRequest) {
+    let Some(db) = state.db.as_ref() else { return };
+    match db::users::fetch(db, &req.username).await {
+        Ok(None) => {}
+        // The username is taken: nothing to store, and nothing said.
+        Ok(Some(_)) => return,
+        Err(e) => {
+            tracing::error!(error = ?e, "account lookup for a public access request failed");
+            return;
+        }
+    }
     // One open request per username AND per e-mail address (the receipt
     // below goes to an address nobody has verified, so the form must not be
     // a way to send someone the same message over and over), and a ceiling
@@ -229,14 +276,14 @@ async fn public_submit(
         db,
         db::access_requests::NewAccessRequest {
             kind: db::access_requests::RequestKind::NewAccount,
-            username: &username,
-            full_name: Some(&form.full_name),
-            email: Some(email),
-            setor: Some(&form.setor),
+            username: &req.username,
+            full_name: Some(&req.full_name),
+            email: Some(&req.email),
+            setor: Some(&req.setor),
             celular: None,
-            requested_groups: &groups,
+            requested_groups: &req.groups,
             requested_spec_id: None,
-            justification,
+            justification: &req.justification,
             user_id: None,
         },
         Some(MAX_PENDING_REQUESTS),
@@ -247,27 +294,18 @@ async fn public_submit(
             if crate::mailer::is_enabled(db).await {
                 let subject = state.locales.t(loc, "mail-req-received-subject", None);
                 let mut args = fluent_bundle::FluentArgs::new();
-                args.set("username", username.clone());
+                args.set("username", req.username.clone());
                 let body = state.locales.t(loc, "mail-req-received-body", Some(&args));
-                state.mailer.send(MailMessage {
-                    to: email.to_string(),
-                    subject,
-                    body,
-                });
+                state.mailer.send(MailMessage { to: req.email.clone(), subject, body });
             }
         }
         Ok(db::access_requests::Submitted::Duplicate) => {}
-        // Reviewers have to catch up before the form stores more.
+        // The queue filled between the page's check and this insert.
         Ok(db::access_requests::Submitted::QueueFull) => {
-            return too_many(std::time::Duration::from_secs(600)).await;
+            tracing::warn!("access-request queue is full; a public request was not stored");
         }
-        Err(e) => {
-            tracing::error!(error = ?e, "create public access request failed");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
-        }
+        Err(e) => tracing::error!(error = ?e, "create public access request failed"),
     }
-
-    render_page(true, "", StatusCode::OK).await
 }
 
 async fn account_form(

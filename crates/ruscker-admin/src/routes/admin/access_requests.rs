@@ -485,6 +485,7 @@ async fn approve(
                         &id,
                         scope.actor(),
                         Some(NOTE_ACCOUNT_GONE),
+                        None,
                     )
                     .await;
                     if let Err(e) = closed {
@@ -504,6 +505,14 @@ async fn approve(
                     Ok(Some((u, snap))) if u.id == by_id.id => (u, snap),
                     _ => return Redirect::to("/admin/access-requests?flash=stale").into_response(),
                 };
+            // The scope decision at the top read this account BEFORE the
+            // snapshot. Decide again on the row the write will claim (the
+            // claim refuses if role or groups change after this): an Editor
+            // never changes an Admin — not even one promoted a moment ago —
+            // nor themself.
+            if !scope.unscoped && (user.role == Role::Admin || user.username == scope.actor()) {
+                return (StatusCode::NOT_FOUND, "not found").into_response();
+            }
             let mut merged = user.groups.clone();
             for g in &approved_groups {
                 if !merged.iter().any(|existing| existing == g) {
@@ -575,8 +584,10 @@ async fn reject(
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
 
+    // For an Editor the write re-checks who the request belongs to.
+    let editor = (!scope.unscoped).then(|| scope.actor());
     let Ok(true) =
-        db::access_requests::mark_rejected(db, &id, scope.actor(), Some(&form.note)).await
+        db::access_requests::mark_rejected(db, &id, scope.actor(), Some(&form.note), editor).await
     else {
         return Redirect::to("/admin/access-requests?flash=stale").into_response();
     };

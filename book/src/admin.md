@@ -77,11 +77,14 @@ Notes on the SMTP settings:
   (expired, or issued for another name): the connection stays encrypted, but
   the server is no longer authenticated, so someone on the network path could
   read the SMTP password and the messages.
-- **Changing the server name** does not carry over what was given to the old
-  one: the certificate exception is switched off and the stored password is
-  dropped unless you type it in the same save (the page says so). Type the
-  password again, and tick the exception again if the new server needs it.
-- The whole form is saved together, or not at all when a field is refused.
+- **The stored password belongs to one connection.** Change the server, the
+  port or the security mode, or switch the certificate exception on, and the
+  stored password is dropped unless you type it in the same save (the page
+  says so). A new server name also switches off a certificate exception given
+  to the old one: tick it again if the new server needs it.
+- The whole form is saved together, or not at all when a field is refused —
+  or when someone else saved the SMTP settings while your form was open: the
+  page then says nothing was saved and shows what is stored.
 - **Send test e-mail** reports that the server *accepted* the message. A relay
   can accept a message that is later held back, so check that it arrives. When
   the test fails, the reason is shown on the page.
@@ -98,11 +101,16 @@ and the access-request notices described below. A **CSV import** and an
 administrator's **password reset** send nothing: hand those passwords over
 yourself.
 
-Messages other than the test wait in memory, at most 64 at a time, and are
-sent one after another. A message that does not fit, or that the server
-refuses, is dropped — never retried — with a warning in the process log (the
-**Logs** tab of the instance that tried to send it). Nothing on a page
-confirms delivery.
+Messages other than the test wait in memory and are sent one after another,
+spaced out: two seconds between messages, and a minute after the last message
+delivered to the same address. A send that fails for a reason that may pass
+(the server did not answer in time, the connection dropped, "try again
+later") is tried twice more, about 30 seconds and then two minutes later. A
+message is dropped — with a warning in the process log, the **Logs** tab of
+the instance that tried to send it — when too many are waiting, when the
+server refuses it for good, after the third failure, or if e-mail is switched
+off or the service restarts while it waits. Nothing on a page confirms
+delivery.
 
 ### Access requests
 
@@ -149,7 +157,9 @@ person asks for more groups at `/account/access-request`. Both land in
   waiting; a signed-in person has one open request at a time. The form also
   has its own budget of submissions (per username, per address and in total,
   every ten minutes), separate from the sign-in throttle: a flood of requests
-  does not get in the way of people signing in. The public form only checks that the e-mail is
+  does not get in the way of people signing in. The form always answers
+  "submitted" — also for a username that already has an account, for which
+  nothing is stored. The public form only checks that the e-mail is
   well formed — that no other account uses it is checked when you approve.
   Every approval and rejection is in the audit trail.
 

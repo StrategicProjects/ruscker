@@ -191,8 +191,9 @@ the process log for a failed delivery. A link works once and for 30 minutes;
 a password or role change cancels it, and so does a change of the account's
 e-mail address (putting the old address back does not bring the link back).
 Messages are spaced out: a second message to the same address leaves at
-least a minute after the first, and a send that failed for a passing reason
-is tried again after 30 seconds and after two minutes.
+least a minute after the first was delivered, and a send that failed for a
+passing reason is tried twice more, about 30 seconds and then two minutes
+later.
 
 ## "Your first password has expired"
 

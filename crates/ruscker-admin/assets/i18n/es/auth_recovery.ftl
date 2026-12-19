@@ -155,4 +155,5 @@ req-access-username-ph = nombre.apellido
 req-access-email-ph = usted@ejemplo.org
 mail-smtp-test-subject = Prueba de correo del portal
 mail-smtp-test-body = Este es un correo de prueba enviado desde la administración del portal (Sistema), a pedido de { $actor }. Si lo está leyendo, el envío de correo funciona.
-admin-system-smtp-flash-saved-host-changed = Configuración de SMTP guardada. El servidor cambió, así que la contraseña guardada y "aceptar un certificado no válido" no se trasladaron a él: escriba la contraseña de nuevo y marque la excepción de nuevo solo si el nuevo servidor la necesita.
+admin-system-smtp-flash-saved-host-changed = Configuración de SMTP guardada. La conexión cambió (servidor, puerto, seguridad o verificación del certificado), así que la contraseña guardada no se trasladó y la excepción de certificado dada a otro servidor fue desactivada: escriba la contraseña de nuevo y marque "aceptar un certificado no válido" de nuevo solo si este servidor lo necesita.
+admin-system-smtp-flash-stale = No se guardó nada: otra persona cambió la configuración de SMTP mientras este formulario estaba abierto. La página muestra ahora lo que está guardado — revíselo y guarde de nuevo.

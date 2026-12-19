@@ -155,4 +155,5 @@ req-access-username-ph = nome.sobrenome
 req-access-email-ph = voce@exemplo.org
 mail-smtp-test-subject = Teste de e-mail do portal
 mail-smtp-test-body = Este é um e-mail de teste enviado pela administração do portal (Sistema), a pedido de { $actor }. Se você está lendo, o envio de e-mail funciona.
-admin-system-smtp-flash-saved-host-changed = Configurações de SMTP salvas. O servidor mudou, então a senha guardada e "aceitar certificado inválido" não foram levados para ele: digite a senha de novo e marque a exceção de novo só se o novo servidor precisar.
+admin-system-smtp-flash-saved-host-changed = Configurações de SMTP salvas. A conexão mudou (servidor, porta, segurança ou verificação do certificado), então a senha guardada não foi levada adiante e a exceção de certificado dada a outro servidor foi desligada: digite a senha de novo e marque "aceitar certificado inválido" de novo só se este servidor precisar.
+admin-system-smtp-flash-stale = Nada foi salvo: as configurações de SMTP foram alteradas por outra pessoa enquanto este formulário estava aberto. A página agora mostra o que está guardado — confira e salve de novo.

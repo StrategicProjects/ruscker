@@ -130,7 +130,8 @@ async fn index(
         Some("alerts-test") => "alerts-test",
         Some("alerts-no-url") => "alerts-no-url",
         Some("smtp-saved") => "smtp-saved",
-        Some("smtp-saved-cert-cleared") => "smtp-saved-cert-cleared",
+        Some("smtp-saved-host-changed") => "smtp-saved-host-changed",
+        Some("smtp-stale") => "smtp-stale",
         Some("smtp-bad-url") => "smtp-bad-url",
         Some("smtp-bad-port") => "smtp-bad-port",
         Some("smtp-bad-from") => "smtp-bad-from",
@@ -387,17 +388,17 @@ async fn save_smtp(
     // whoever holds an Admin session could point the form at a server of
     // their own and be handed a password the admin never shows.
     // A failed read refuses the save: guessing "nothing was stored" here
-    // would carry both over.
-    let stored = match crate::db::settings::get_many(
-        db,
-        &[
-            crate::db::settings::SMTP_HOST,
-            crate::db::settings::SMTP_TLS_ACCEPT_INVALID_CERTS,
-            crate::db::settings::SMTP_PASSWORD_ENC,
-        ],
-    )
-    .await
-    {
+    // would carry both over. And the save below goes through only while
+    // these five still hold what is read here — two admins saving at once
+    // cannot end with the server of one and the password of the other.
+    const WATCHED: [&str; 5] = [
+        crate::db::settings::SMTP_HOST,
+        crate::db::settings::SMTP_TLS_ACCEPT_INVALID_CERTS,
+        crate::db::settings::SMTP_PASSWORD_ENC,
+        crate::db::settings::SMTP_PORT,
+        crate::db::settings::SMTP_TLS,
+    ];
+    let stored = match crate::db::settings::get_many(db, &WATCHED).await {
         Ok(stored) => stored,
         Err(e) => {
             tracing::error!(error = ?e, "read smtp settings before saving failed");
@@ -418,7 +419,22 @@ async fn save_smtp(
     let had_password = stored
         .get(crate::db::settings::SMTP_PASSWORD_ENC)
         .is_some_and(|v| !v.is_empty());
-    let password_dropped = host_changed
+    // The password was given to one destination at one level of protection:
+    // server, port, TLS mode, certificate checked. Any of those changing —
+    // not only the name — asks for it again.
+    let stored_port = stored
+        .get(crate::db::settings::SMTP_PORT)
+        .and_then(|p| p.trim().parse::<u16>().ok())
+        .unwrap_or(587);
+    let stored_tls = crate::mailer::SmtpTls::parse(
+        stored.get(crate::db::settings::SMTP_TLS).map(String::as_str).unwrap_or_default(),
+    )
+    .as_str();
+    let destination_changed = host_changed
+        || stored_port != port
+        || stored_tls != tls
+        || (accept_invalid && !had_exception);
+    let password_dropped = destination_changed
         && had_password
         && form.smtp_password.is_empty()
         && form.smtp_clear_password.is_none();
@@ -460,9 +476,15 @@ async fn save_smtp(
     // ONE transaction: the server, its login, its password and its
     // certificate exception are saved together or not at all, so a message
     // is never sent with parts of two configurations.
-    if let Err(e) = crate::db::settings::set_many(db, &pairs, actor).await {
-        tracing::error!(error = ?e, "save smtp settings failed");
-        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+    match crate::db::settings::set_many_if_unchanged(db, &pairs, actor, &WATCHED, &stored).await {
+        Ok(true) => {}
+        // Someone else saved these settings since this form's decision was
+        // taken: nothing was written; the page shows what is stored now.
+        Ok(false) => return Redirect::to("/admin/system?flash=smtp-stale").into_response(),
+        Err(e) => {
+            tracing::error!(error = ?e, "save smtp settings failed");
+            return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+        }
     }
 
     if cert_cleared || password_dropped {
@@ -511,10 +533,13 @@ async fn test_smtp(
     match crate::mailer::send_now(&cfg, &msg).await {
         Ok(()) => Redirect::to("/admin/system?flash=smtp-test-ok").into_response(),
         Err(e) => {
-            tracing::warn!(error = ?e, "smtp test send failed");
             // The reason goes on the page (an Admin asked for this test and
-            // is the one who can fix the settings), not only to the log.
-            let reason: String = format!("{e:#}").chars().take(MAX_TEST_ERROR_CHARS).collect();
+            // is the one who can fix the settings), not only to the log. A
+            // server may quote back what it was sent: the login's secrets
+            // are cut out of the text first, for the page and for the log.
+            let reason = crate::mailer::redact_secrets(&cfg, &format!("{e:#}"));
+            tracing::warn!(error = %reason, "smtp test send failed");
+            let reason: String = reason.chars().take(MAX_TEST_ERROR_CHARS).collect();
             let mut resp =
                 render_page(&admin, &state, loc, theme, "smtp-test-fail", Some(reason)).await;
             // Answered in place (no redirect), so mark it as not to be kept.

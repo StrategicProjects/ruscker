@@ -155,4 +155,5 @@ req-access-username-ph = first.last
 req-access-email-ph = you@example.org
 mail-smtp-test-subject = Portal e-mail test
 mail-smtp-test-body = This is a test e-mail sent from the portal's administration (System), asked for by { $actor }. If you are reading it, outgoing e-mail works.
-admin-system-smtp-flash-saved-host-changed = SMTP settings saved. The server changed, so the stored password and "accept an invalid certificate" were not carried over to it: type the password again, and tick the exception again only if the new server needs it.
+admin-system-smtp-flash-saved-host-changed = SMTP settings saved. The connection changed (server, port, security or certificate check), so the stored password was not carried over and a certificate exception given to another server was switched off: type the password again, and tick "accept an invalid certificate" again only if this server needs it.
+admin-system-smtp-flash-stale = Nothing was saved: the SMTP settings were changed by someone else while this form was open. The page now shows what is stored — review it and save again.

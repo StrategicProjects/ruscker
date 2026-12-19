@@ -131,6 +131,10 @@ struct ForgotForm {
     identifier: String,
 }
 
+/// Longest identifier the recovery form looks up (an e-mail address is at
+/// most 254 bytes; usernames are shorter).
+const MAX_IDENTIFIER_CHARS: usize = 254;
+
 async fn forgot_submit(
     State(state): State<AppState>,
     loc: Locale,
@@ -149,6 +153,14 @@ async fn forgot_submit(
     let client = crate::activity::ClientInfo::from_request(&state, &headers, peer.0.as_ref());
     let address = crate::activity::address_bucket(client.ip.as_deref());
     let identifier = form.identifier.trim();
+
+    // Longer than any username or e-mail address can be: no account has it.
+    // Answered like any other submission, without keeping or looking up the
+    // text — the form's budget is keyed by identifier, and nothing
+    // unauthenticated should make the portal hold an arbitrarily long one.
+    if identifier.chars().count() > MAX_IDENTIFIER_CHARS || identifier.contains('\0') {
+        return forgot_sent_page(&state, loc, theme).await;
+    }
 
     if identifier.is_empty() {
         let brand = super::landing::portal_brand(&state, loc).await;

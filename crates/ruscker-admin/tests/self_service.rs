@@ -152,13 +152,22 @@ async fn wait_for_links(pool: &sqlx::SqlitePool, n: i64) {
     assert_eq!(count().await, n, "recovery links issued");
 }
 
+/// The id of `username`'s request. A public request is stored after the
+/// page is answered, so this waits for it to appear.
 async fn request_id(pool: &sqlx::SqlitePool, username: &str) -> String {
-    let (id,): (String,) = sqlx::query_as("SELECT id FROM access_requests WHERE username = ?")
-        .bind(username)
-        .fetch_one(pool)
-        .await
-        .unwrap_or_else(|_| panic!("a request of {username}"));
-    id
+    for _ in 0..400 {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT id FROM access_requests WHERE username = ?")
+                .bind(username)
+                .fetch_optional(pool)
+                .await
+                .unwrap();
+        if let Some((id,)) = row {
+            return id;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("no request of {username} was stored");
 }
 
 async fn request_status(pool: &sqlx::SqlitePool, id: &str) -> String {
@@ -301,6 +310,7 @@ async fn approving_a_request_creates_the_account_and_shows_the_password_once() {
     for (user, email) in [("newbie", "newbie@example.org"), ("thief", "ROOT@example.org")] {
         let (status, _, _, _) = call(&state, "POST", "/request-access", &form(user, email), None).await;
         assert_eq!(status, StatusCode::OK);
+        request_id(&pool, user).await;
     }
     let ids: Vec<(String, String)> =
         sqlx::query_as("SELECT username, id FROM access_requests").fetch_all(&pool).await.unwrap();
@@ -604,6 +614,17 @@ async fn the_public_form_is_budgeted_and_the_queue_is_capped() {
     let (status, _, _, _) =
         call(&state, "POST", "/request-access", &public_form(&ok, "ok@example.org", ""), None).await;
     assert_eq!(status, StatusCode::OK);
+    // A NUL in a text field is refused up front — the same for a username
+    // that has an account and for one that does not.
+    for user in ["alice", "nobody"] {
+        let body = public_form(user, "nul@example.org", "").replace("please", "ple%00ase");
+        let (status, _, _, _) = call(&state, "POST", "/request-access", &body, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{user}");
+    }
+    // An existing username gets the ordinary confirmation and stores nothing.
+    let (status, _, _, _) =
+        call(&state, "POST", "/request-access", &public_form("alice", "al@example.org", ""), None).await;
+    assert_eq!(status, StatusCode::OK);
 
     // The same person again and again: one stored request, then the
     // form's budget for that username refuses — with a time to wait.
@@ -625,12 +646,20 @@ async fn the_public_form_is_budgeted_and_the_queue_is_capped() {
     }
     assert_eq!(answers[0], (StatusCode::OK, false));
     assert_eq!(*answers.last().unwrap(), (StatusCode::TOO_MANY_REQUESTS, true));
+    request_id(&pool, "flood").await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let (n,): (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM access_requests WHERE username = 'flood'")
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(n, 1);
+    let (n,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM access_requests WHERE username = 'alice'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(n, 0);
 
     // Sign-in has its own throttle: the flood above did not use it.
     assert!(sign_in(&state, "alice", "StartPass1!").await.is_some());
@@ -695,6 +724,11 @@ async fn recovery_is_budgeted_and_sends_one_link_per_cooldown() {
     assert_eq!(statuses[0], StatusCode::OK);
     assert_eq!(*statuses.last().unwrap(), StatusCode::TOO_MANY_REQUESTS);
     wait_for_links(&pool, 1).await;
+    // An identifier longer than any account's gets the ordinary answer and
+    // is not kept or looked up (a fresh address: the budget above is spent).
+    let long = format!("identifier={}", "x".repeat(5000));
+    let (status, _, _, _) = call(&state, "POST", "/admin/forgot-password", &long, None).await;
+    assert_eq!(status, StatusCode::OK);
     // The flood did not close sign-in for the account.
     assert!(sign_in(&state, "alice", "StartPass1!").await.is_some());
 }
@@ -833,6 +867,27 @@ async fn smtp_settings_round_trip_through_the_form() {
         "thr33"
     );
     call(&state, "POST", "/admin/system/smtp", &retyped, Some(&admin)).await;
+    // Same server, but another port, another TLS mode, or the certificate
+    // check switched off where it was on: the password is asked again too.
+    let plain = form("other.example.org", "&smtp_password=n3w");
+    for changed in [
+        retyped.replace("&smtp_password=n3w", "").replace("smtp_port=2525", "smtp_port=2526"),
+        retyped.replace("&smtp_password=n3w", "").replace("smtp_tls=starttls", "smtp_tls=tls"),
+        form("other.example.org", "&smtp_accept_invalid_certs=1"),
+    ] {
+        // Start from a stored password, exception as the case needs it.
+        let start = if changed.contains("smtp_port=2525") && changed.contains("smtp_tls=starttls") {
+            &plain
+        } else {
+            &retyped
+        };
+        call(&state, "POST", "/admin/system/smtp", start, Some(&admin)).await;
+        assert!(ruscker_admin::mailer::load_config(&db, &state.master_key).await.unwrap().has_password);
+        let (_, location, _, _) = call(&state, "POST", "/admin/system/smtp", &changed, Some(&admin)).await;
+        assert_eq!(location, "/admin/system?flash=smtp-saved-host-changed", "{changed}");
+        assert!(!ruscker_admin::mailer::load_config(&db, &state.master_key).await.unwrap().has_password);
+    }
+    call(&state, "POST", "/admin/system/smtp", &retyped, Some(&admin)).await;
 
     // A refused save changes nothing at all.
     let bad = form("third.example.org", "").replace("smtp_port=2525", "smtp_port=99999");
@@ -842,6 +897,19 @@ async fn smtp_settings_round_trip_through_the_form() {
         ruscker_admin::mailer::load_config(&db, &state.master_key).await.unwrap().host,
         "other.example.org"
     );
+
+    // The notices the redirects point to are really shown (an unknown
+    // flash shows nothing).
+    for (flash, class, shown) in [
+        ("smtp-saved-host-changed", "status", true),
+        ("smtp-stale", "alert", true),
+        ("no-such-notice", "status", false),
+        ("no-such-notice", "alert", false),
+    ] {
+        let (_, _, _, page) =
+            call(&state, "GET", &format!("/admin/system?flash={flash}"), "", Some(&admin)).await;
+        assert_eq!(page.contains(&format!("mb-3\" role=\"{class}\"")), shown, "{flash} / {class}");
+    }
 
     // Clearing the password.
     let clear = form("other.example.org", "&smtp_clear_password=1");

@@ -27,6 +27,9 @@ use crate::db::{settings, ConfigDb};
 
 const QUEUE_DEPTH: usize = 64;
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest one whole SMTP exchange may take (connect, greeting, TLS, login,
+/// message). The library's timeout does not cover a server gone silent.
+const SEND_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Shortest pause between two messages, whoever they are for. A relay may
 /// accept a burst that the destination then holds back.
@@ -300,6 +303,10 @@ pub async fn is_enabled(db: &ConfigDb) -> bool {
 }
 
 pub async fn send_now(cfg: &SmtpConfig, msg: &MailMessage) -> Result<()> {
+    send_with_deadline(cfg, msg, SEND_DEADLINE).await
+}
+
+async fn send_with_deadline(cfg: &SmtpConfig, msg: &MailMessage, deadline: Duration) -> Result<()> {
     if !cfg.enabled {
         return Err(anyhow!("SMTP is disabled"));
     }
@@ -375,8 +382,50 @@ pub async fn send_now(cfg: &SmtpConfig, msg: &MailMessage) -> Result<()> {
     }
 
     let transport = builder.build();
-    transport.send(email).await.context("send SMTP message")?;
-    Ok(())
+    // One deadline for the WHOLE exchange. The library's own timeout covers
+    // connecting, not a server that accepts the connection and then says
+    // nothing — which would hold the single delivery task for ever.
+    match tokio::time::timeout(deadline, transport.send(email)).await {
+        Ok(sent) => {
+            sent.context("send SMTP message")?;
+            Ok(())
+        }
+        Err(_) => Err(anyhow::Error::new(SendTimedOut(deadline))),
+    }
+}
+
+/// The SMTP exchange did not finish within its deadline.
+#[derive(Debug)]
+struct SendTimedOut(Duration);
+
+impl std::fmt::Display for SendTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the SMTP server did not finish the exchange within {} s", self.0.as_secs())
+    }
+}
+
+impl std::error::Error for SendTimedOut {}
+
+/// `text` with the SMTP login's secrets cut out — the password as it is,
+/// and in the base64 forms it travels in (AUTH PLAIN and AUTH LOGIN). A
+/// server's refusal can quote what it was sent, and that text is shown to
+/// the admin who ran the test.
+pub fn redact_secrets(cfg: &SmtpConfig, text: &str) -> String {
+    let password = cfg.password.as_str();
+    if password.is_empty() {
+        return text.to_string();
+    }
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let user = cfg.username.trim();
+    let mut out = text.to_string();
+    for secret in [
+        b64(format!("\0{user}\0{password}").as_bytes()),
+        b64(password.as_bytes()),
+        password.to_string(),
+    ] {
+        out = out.replace(&secret, "[redacted]");
+    }
+    out
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -388,9 +437,11 @@ fn is_loopback_host(host: &str) -> bool {
 /// connection, a "try later" answer). A message the server refused for good,
 /// or one that could not even be built, is not retried.
 fn is_retryable(err: &anyhow::Error) -> bool {
-    err.chain()
-        .find_map(|e| e.downcast_ref::<lettre::transport::smtp::Error>())
-        .is_some_and(|e| !e.is_permanent())
+    err.chain().any(|e| e.is::<SendTimedOut>())
+        || err
+            .chain()
+            .find_map(|e| e.downcast_ref::<lettre::transport::smtp::Error>())
+            .is_some_and(|e| !e.is_permanent())
 }
 
 /// A message waiting for its turn.
@@ -451,11 +502,16 @@ impl Outbox {
         Err(self.waiting.iter().map(|w| self.ready_at(w)).min())
     }
 
-    /// A send to `msg`'s recipient was just tried (whatever its outcome).
-    fn tried(&mut self, msg: &MailMessage, now: tokio::time::Instant) {
+    /// A send to `msg`'s recipient was just tried. Every attempt counts
+    /// for the spacing between messages; only a DELIVERED one starts the
+    /// recipient's own spacing — a failed attempt put nothing in their
+    /// mailbox, and its retry has a delay of its own.
+    fn tried(&mut self, msg: &MailMessage, now: tokio::time::Instant, delivered: bool) {
         self.last_sent = Some(now);
         self.last_to.retain(|_, at| *at + RECIPIENT_SPACING > now);
-        self.last_to.insert(Self::recipient_key(msg), now);
+        if delivered {
+            self.last_to.insert(Self::recipient_key(msg), now);
+        }
     }
 }
 
@@ -487,8 +543,14 @@ pub fn spawn(sink: &MailSink, db: ConfigDb, master_key: MasterKey) -> tokio::tas
                         tracing::warn!(%to, %subject, "too many e-mails waiting; dropping one");
                     }
                 }
-                // Every sender is gone: nothing more will come.
-                Some(None) => return,
+                // Every sender is gone (the process is stopping): nothing
+                // more will come, and what still waits is not sent.
+                Some(None) => {
+                    if !outbox.waiting.is_empty() {
+                        tracing::warn!(waiting = outbox.waiting.len(), "e-mail queue closed with e-mails still waiting");
+                    }
+                    return;
+                }
                 None => {}
             }
         }
@@ -497,23 +559,22 @@ pub fn spawn(sink: &MailSink, db: ConfigDb, master_key: MasterKey) -> tokio::tas
 
 /// Try one waiting message; put it back for later when the failure may pass.
 async fn deliver(db: &ConfigDb, master_key: &MasterKey, outbox: &mut Outbox, w: Waiting) {
-    let cfg = match load_config(db, master_key).await {
-        Ok(c) => c,
-        Err(err) => {
-            tracing::warn!(error = ?err, "failed to load SMTP config");
+    let (to, subject) = (w.msg.to.clone(), w.msg.subject.clone());
+    // (may it pass?, the error)
+    let result = match load_config(db, master_key).await {
+        Ok(cfg) if !cfg.enabled => {
+            tracing::warn!(%to, %subject, "e-mail was switched off; dropping a waiting e-mail");
             return;
         }
+        Ok(cfg) => send_now(&cfg, &w.msg).await.map_err(|e| (is_retryable(&e), e)),
+        // The settings could not be read just now: that may pass.
+        Err(e) => Err((true, e.context("load SMTP settings"))),
     };
-    if !cfg.enabled {
-        return;
-    }
-    let result = send_now(&cfg, &w.msg).await;
     let now = tokio::time::Instant::now();
-    outbox.tried(&w.msg, now);
-    let Err(err) = result else { return };
+    outbox.tried(&w.msg, now, result.is_ok());
+    let Err((may_pass, err)) = result else { return };
     let attempts = w.attempts + 1;
-    let (to, subject) = (w.msg.to.clone(), w.msg.subject.clone());
-    if is_retryable(&err) && attempts < MAX_ATTEMPTS {
+    if may_pass && attempts < MAX_ATTEMPTS {
         let wait = RETRY_DELAYS[(attempts as usize - 1).min(RETRY_DELAYS.len() - 1)];
         tracing::warn!(%to, %subject, attempts, retry_in_secs = wait.as_secs(), error = ?err,
             "SMTP delivery failed; will try again");
@@ -579,7 +640,7 @@ mod tests {
 
         let first = ob.next(t0).expect("first leaves at once");
         assert_eq!(first.msg.to, "ana@example.org");
-        ob.tried(&first.msg, t0);
+        ob.tried(&first.msg, t0, true);
 
         // Nothing may leave yet: the global pause.
         assert_eq!(ob.next(t0).unwrap_err(), Some(t0 + GLOBAL_SPACING));
@@ -587,13 +648,13 @@ mod tests {
         let t1 = t0 + GLOBAL_SPACING;
         let second = ob.next(t1).expect("other recipient passes");
         assert_eq!(second.msg.to, "bia@example.org");
-        ob.tried(&second.msg, t1);
+        ob.tried(&second.msg, t1, true);
 
         // The second message to the first address waits its full minute.
         assert_eq!(ob.next(t1 + GLOBAL_SPACING).unwrap_err(), Some(t0 + RECIPIENT_SPACING));
         let third = ob.next(t0 + RECIPIENT_SPACING).expect("same recipient, a minute later");
         assert_eq!(third.msg.to, "Ana@Example.org ");
-        ob.tried(&third.msg, t0 + RECIPIENT_SPACING);
+        ob.tried(&third.msg, t0 + RECIPIENT_SPACING, true);
         assert_eq!(ob.next(t0 + RECIPIENT_SPACING).unwrap_err(), None);
     }
 
@@ -626,6 +687,74 @@ mod tests {
     #[test]
     fn only_passing_failures_are_retried() {
         assert!(!is_retryable(&anyhow!("SMTP host or sender address is missing")));
+        assert!(is_retryable(&anyhow::Error::new(SendTimedOut(SEND_DEADLINE)).context("send")));
+    }
+
+    /// A server that accepts the connection and never speaks does not hold
+    /// the delivery task: the exchange has a deadline, and missing it is a
+    /// failure that may pass.
+    #[tokio::test]
+    async fn a_silent_server_is_given_up_on() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _held = tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                open.push(socket); // accepted, kept open, never answered
+            }
+        });
+        let cfg = SmtpConfig {
+            enabled: true,
+            host: "127.0.0.1".into(),
+            port,
+            tls: SmtpTls::None,
+            from: "portal@example.org".into(),
+            ..SmtpConfig::default()
+        };
+        let started = std::time::Instant::now();
+        let err = send_with_deadline(&cfg, &mail("ana@example.org"), Duration::from_millis(300))
+            .await
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(is_retryable(&err), "{err:#}");
+    }
+
+    /// A failed attempt does not start the recipient's spacing: its retry
+    /// leaves when its own delay is over (30 s), not a minute later.
+    #[test]
+    fn a_failed_attempt_is_retried_after_its_own_delay() {
+        let t0 = tokio::time::Instant::now();
+        let mut ob = Outbox::default();
+        assert!(ob.push(mail("ana@example.org"), 0, t0));
+        let w = ob.next(t0).unwrap();
+        ob.tried(&w.msg, t0, false);
+        assert!(ob.push(w.msg, 1, t0 + RETRY_DELAYS[0]));
+        assert_eq!(ob.next(t0).unwrap_err(), Some(t0 + RETRY_DELAYS[0]));
+        assert!(RETRY_DELAYS[0] < RECIPIENT_SPACING);
+        // Delivered this time: now the recipient's spacing starts.
+        let w = ob.next(t0 + RETRY_DELAYS[0]).unwrap();
+        ob.tried(&w.msg, t0 + RETRY_DELAYS[0], true);
+        assert!(ob.push(mail("ana@example.org"), 0, t0));
+        assert_eq!(ob.next(t0 + RETRY_DELAYS[0]).unwrap_err(), Some(t0 + RETRY_DELAYS[0] + RECIPIENT_SPACING));
+    }
+
+    /// What a server quotes back is cut out of a failure reason.
+    #[test]
+    fn secrets_are_cut_out_of_a_failure_reason() {
+        let cfg = SmtpConfig {
+            username: "mailer".into(),
+            password: zeroize::Zeroizing::new("s3cr3t+".to_string()),
+            has_password: true,
+            ..SmtpConfig::default()
+        };
+        let plain = base64::engine::general_purpose::STANDARD.encode("\0mailer\0s3cr3t+");
+        let login = base64::engine::general_purpose::STANDARD.encode("s3cr3t+");
+        let text = format!("535 bad credentials: {plain} / {login} / s3cr3t+ for mailer");
+        let out = redact_secrets(&cfg, &text);
+        assert!(!out.contains("s3cr3t") && !out.contains(&plain) && !out.contains(&login), "{out}");
+        assert!(out.contains("535 bad credentials") && out.contains("for mailer"));
+        // No password stored: the text is left alone.
+        assert_eq!(redact_secrets(&SmtpConfig::default(), &text), text);
     }
 
     /// The settings are read together, and e-mail counts as on only when

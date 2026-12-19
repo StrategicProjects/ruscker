@@ -199,7 +199,7 @@ pub async fn submit(
                  SELECT ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                   WHERE NOT EXISTS (SELECT 1 FROM access_requests p
                                      WHERE p.status = 'pending' AND {dup})
-                    AND (SELECT COUNT(*) FROM access_requests WHERE status = 'pending') < ?"
+                    AND (SELECT COUNT(*) FROM access_requests WHERE status = 'pending' AND kind = 'new_account') < ?"
             );
             // Assembled from this function's own constants; every value is bound.
             let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -247,7 +247,7 @@ pub async fn submit(
                  SELECT $1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
                   WHERE NOT EXISTS (SELECT 1 FROM access_requests p
                                      WHERE p.status = 'pending' AND {dup})
-                    AND (SELECT COUNT(*) FROM access_requests WHERE status = 'pending') < {ceiling_param}"
+                    AND (SELECT COUNT(*) FROM access_requests WHERE status = 'pending' AND kind = 'new_account') < {ceiling_param}"
             );
             // Assembled from this function's own constants; every value is bound.
             let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -312,7 +312,11 @@ pub async fn has_pending_for_username(db: &ConfigDb, username: &str) -> Result<b
 
 /// How many requests wait for review, in total (one cheap count).
 pub async fn count_pending_total(db: &ConfigDb) -> Result<i64> {
-    const SQL: &str = "SELECT COUNT(*) FROM access_requests WHERE status = 'pending'";
+    // Requests for a NEW account only: the ceiling protects the reviewers
+    // from the unauthenticated form, and a signed-in person's group request
+    // (one per account) must not use up the public form's room.
+    const SQL: &str =
+        "SELECT COUNT(*) FROM access_requests WHERE status = 'pending' AND kind = 'new_account'";
     let (n,): (i64,) = match db {
         ConfigDb::Sqlite(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
         ConfigDb::Postgres(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
@@ -498,23 +502,61 @@ pub async fn count(db: &ConfigDb, view: QueueView, editor: Option<EditorView<'_>
 }
 
 /// Reject a pending request. `false` when it was no longer pending.
+///
+/// `editor`: the username of a scoped Editor doing the rejecting. The scope
+/// decision was read BEFORE this write; with it, the write itself refuses
+/// (`Ok(false)`) a group request whose account is — by now — an Admin's or
+/// the Editor's own.
 pub async fn mark_rejected(
     db: &ConfigDb,
     id: &str,
     actor: &str,
     note: Option<&str>,
+    editor: Option<&str>,
 ) -> Result<bool> {
     let now = Utc::now();
     match db {
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin review tx (sqlite)")?;
+            // The claim is a write, so from here on nothing else changes.
             if !claim_sqlite(&mut tx, id, RequestStatus::Rejected, actor, note, now).await? {
                 return Ok(false);
+            }
+            if let Some(editor) = editor {
+                let (protected,): (i64,) = sqlx::query_as(
+                    "SELECT COUNT(*) FROM access_requests r JOIN users u ON u.id = r.user_id
+                      WHERE r.id = ? AND r.kind = 'group_access'
+                        AND (lower(u.role) = 'admin' OR u.username = ?)",
+                )
+                .bind(id)
+                .bind(editor)
+                .fetch_one(&mut *tx)
+                .await
+                .context("re-check request owner (sqlite)")?;
+                if protected > 0 {
+                    return Ok(false); // rolled back
+                }
             }
             tx.commit().await.context("commit review tx (sqlite)")?;
         }
         ConfigDb::Postgres(pool) => {
             let mut tx = pool.begin().await.context("begin review tx (postgres)")?;
+            if let Some(editor) = editor {
+                // Account row first (the lock order), held to the commit.
+                let owner: Option<(String, String)> = sqlx::query_as(
+                    "SELECT lower(u.role), u.username FROM users u
+                      WHERE u.id = (SELECT r.user_id FROM access_requests r
+                                     WHERE r.id = $1 AND r.kind = 'group_access')
+                        FOR UPDATE",
+                )
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .context("re-check request owner (postgres)")?;
+                if owner.is_some_and(|(role, name)| role == "admin" || name == editor) {
+                    return Ok(false);
+                }
+            }
             if !claim_pg(&mut tx, id, RequestStatus::Rejected, actor, note, now).await? {
                 return Ok(false);
             }
@@ -887,7 +929,7 @@ mod tests {
             );
         }
         assert!(has_pending_for_username(&db, "carol").await.unwrap());
-        assert!(mark_rejected(&db, &id, "root", None).await.unwrap());
+        assert!(mark_rejected(&db, &id, "root", None, None).await.unwrap());
         // Decided: the same person may ask again.
         stored(&db, new_account("carol", "carol@example.org", &none)).await;
 
@@ -898,7 +940,16 @@ mod tests {
             submit(&db, group_request(&bob, &team), None).await.unwrap(),
             Submitted::Duplicate
         );
-        assert_eq!(count_pending_total(&db).await.unwrap(), 2);
+        // Only requests for a new account count against the form's ceiling.
+        assert_eq!(count_pending_total(&db).await.unwrap(), 1);
+        assert_eq!(
+            submit(&db, new_account("dora", "dora@example.org", &none), Some(1)).await.unwrap(),
+            Submitted::QueueFull
+        );
+        assert!(matches!(
+            submit(&db, new_account("dora", "dora@example.org", &none), Some(2)).await.unwrap(),
+            Submitted::Stored(_)
+        ));
     }
 
     /// The queue ceiling is part of the insert: at the ceiling nothing more
@@ -1087,9 +1138,21 @@ mod tests {
         // The requester is promoted: the request leaves the Editor's view.
         users::set_role(&db, "ivy", Role::Admin, None).await.unwrap();
         assert_eq!(count(&db, QueueView::Pending, editor).await.unwrap(), 2);
+        // …and the Editor's rejection — whose scope was decided before the
+        // promotion — is refused by the write itself. Their own request too.
+        assert!(!mark_rejected(&db, &mine[2], "ed", None, Some("ed")).await.unwrap());
+        assert_eq!(status_of(&db, &mine[2]).await, RequestStatus::Pending);
+        let own = list_page(&db, QueueView::Pending, None, 50, 0)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.username == "ed")
+            .unwrap();
+        assert!(!mark_rejected(&db, &own.id, "ed", None, Some("ed")).await.unwrap());
+        assert_eq!(status_of(&db, &own.id).await, RequestStatus::Pending);
 
         // Reviewed requests are a view of their own.
-        assert!(mark_rejected(&db, &mine[0], "ed", None).await.unwrap());
+        assert!(mark_rejected(&db, &mine[0], "ed", None, Some("ed")).await.unwrap());
         assert_eq!(count(&db, QueueView::Pending, editor).await.unwrap(), 1);
         assert_eq!(count(&db, QueueView::Reviewed, editor).await.unwrap(), 1);
         assert_eq!(count(&db, QueueView::Reviewed, None).await.unwrap(), 1);
@@ -1104,7 +1167,7 @@ mod tests {
         let recent = stored(&db, new_account("recent", "recent@example.org", &none)).await;
         let waiting = stored(&db, new_account("waiting", "waiting@example.org", &none)).await;
         for id in [&old, &recent] {
-            assert!(mark_rejected(&db, id, "root", None).await.unwrap());
+            assert!(mark_rejected(&db, id, "root", None, None).await.unwrap());
         }
         let long_ago = Utc::now() - chrono::Duration::days(400);
         sqlx::query("UPDATE access_requests SET reviewed_at = ?, created_at = ? WHERE id IN (?, ?)")
@@ -1203,6 +1266,17 @@ mod tests {
         assert!(approve_group_access(&db, &ivys, "pgboss", None, "pgivy", &merged, &fresh).await.unwrap());
         assert_eq!(users::fetch(&db, "pgivy").await.unwrap().unwrap().groups, merged);
 
+        // An Editor's rejection of an Admin's request is refused by the write.
+        let bosses = list_page(&db, QueueView::Pending, None, 50, 0)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.username == "pgboss")
+            .unwrap();
+        assert!(!mark_rejected(&db, &bosses.id, "pged", None, Some("pged")).await.unwrap());
+        assert_eq!(status_of(&db, &bosses.id).await, RequestStatus::Pending);
+        assert!(mark_rejected(&db, &bosses.id, "pgboss", None, None).await.unwrap());
+
         // Deleting an account closes its waiting request.
         let again = stored(&db, group_request(&ivy, &g(&["team-z"]))).await;
         users::delete(&db, "pgivy", Some("pgboss")).await.unwrap();
@@ -1210,7 +1284,7 @@ mod tests {
         assert_eq!(closed.status, RequestStatus::Rejected);
         assert_eq!(closed.review_note.as_deref(), Some(NOTE_ACCOUNT_DELETED));
 
-        assert_eq!(purge_reviewed_before(&db, Utc::now() + chrono::Duration::days(1)).await.unwrap(), 3);
+        assert_eq!(purge_reviewed_before(&db, Utc::now() + chrono::Duration::days(1)).await.unwrap(), 4);
         for table in ["access_requests", "users"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
                 .execute(&pg)

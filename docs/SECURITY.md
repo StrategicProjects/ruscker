@@ -539,11 +539,15 @@ easy-to-type generator — do not depend on either.
   password, certificate exception — in **one transaction**, and a send reads
   them in one query, so a message never goes out with the server of one
   configuration and the password of another. When the server name changes,
-  a certificate exception that was already stored is switched off and the
-  stored password is dropped unless it is typed again: both were given to
-  the other server, and the password — which the admin never shows — must
-  not be delivered to whatever name is typed into the form. A full queue
-  of access requests answers the same whether or not the username exists.
+  a certificate exception that was already stored is switched off. The
+  stored password is bound to its destination and level of protection: it
+  is dropped, unless typed in the same save, when the server, the port or
+  the TLS mode changes or when the certificate exception is switched on —
+  the password, which the admin never shows, must not be delivered to
+  whatever destination is typed into the form. The save itself goes through
+  only while the stored server, port, TLS mode, exception and password are
+  still the ones that decision was taken from; if another administrator
+  saved meanwhile, nothing is written and the page says so.
 - **Transport.** STARTTLS and implicit TLS verify the server's certificate
   chain and name. When STARTTLS is the chosen mode it is *required*, not
   opportunistic — a server that does not offer it is refused. The
@@ -559,15 +563,23 @@ easy-to-type generator — do not depend on either.
   delivery.
 - **Delivery is best effort, paced and retried.** Messages wait in memory
   and go out one at a time: at least two seconds apart, and at least a
-  minute apart when they are for the same address (a relay may accept a
-  burst that the destination then holds back). A send that fails for a
-  reason that may pass — a timeout, a dropped connection, a "try later"
-  answer — is tried again after 30 seconds and after two minutes; a
-  permanent refusal is not retried. A message is dropped, with a log line,
-  when the queue is full (64 handed over, 256 waiting for their turn), when
-  e-mail is disabled, or after the third failure; waiting messages do not
-  survive a restart. No page reports delivery: the approval page says only
-  whether the message was **queued**.
+  minute after the last message *delivered* to the same address (a relay
+  may accept a burst that the destination then holds back). One whole SMTP
+  exchange has a 60-second deadline, so a server gone silent cannot hold
+  the queue. A send that fails for a reason that may pass — the deadline, a
+  dropped connection, a "try later" answer, the settings being unreadable
+  for a moment — is tried again no sooner than 30 seconds later, and once
+  more no sooner than two minutes after that; a permanent refusal is not
+  retried. A retry after a connection that broke late can deliver a message
+  twice. A message is dropped, with a log line, when the queue is full (64
+  handed over, 256 waiting for their turn), when e-mail was switched off
+  while it waited, or after the third failure; messages still waiting when
+  the process stops are not sent. No page reports delivery: the approval
+  page says only whether the message was **handed to the queue**. A queued
+  first password goes to the address the account had when it was queued,
+  even if the address is corrected in the minutes it may wait.
+  The reason shown after a failed test e-mail has the SMTP password cut
+  out, in clear and in the base64 forms it is sent in.
 - **Reset links.** A random token, stored only as a hash, single use, valid
   30 minutes, and bound to the account's authentication generation and
   e-mail address at issue. A password or role change — or another link of
@@ -584,8 +596,14 @@ easy-to-type generator — do not depend on either.
   form has a budget of its own, apart from the sign-in throttle: per ten
   minutes, 5 submissions per identifier, 20 per address and 200 in total;
   using it up does not affect sign-in. The lookup, the link and the message
-  are produced *after* the page is answered, so the response does not take
-  longer for an account that exists. Links that expired or were used are
+  are produced in a task of their own, which the answer does not wait for:
+  the page does the same work for an account that exists and for one that
+  does not (the task may start before the answer is on the wire, so this
+  narrows the timing difference rather than proving it zero). An
+  identifier longer than 254 characters is answered the same way without
+  being looked up. *Known gap:* that an address is not shared with another
+  account is checked before the link is issued, not in the same statement —
+  closed for good only by the unique index on e-mail (not yet in place). Links that expired or were used are
   deleted a week later.
 - **Access requests.** The public form is unauthenticated input. E-mail is
   limited to 254 bytes, name and department to 200 characters, groups to
@@ -594,13 +612,22 @@ easy-to-type generator — do not depend on either.
   the same username or e-mail and stops while 500 requests are waiting —
   both decided by the statement that stores the request, so submissions
   arriving together cannot overlap (a signed-in group request is one per
-  account and does not count against the 500). It has a budget of its own,
+  account and does not count against the 500). The page answers
+  "submitted" before the account lookup and the insert, which run in a task
+  of their own: the answer and its timing do not depend on whether the
+  username already has an account. A full queue answers "too many" to
+  everyone. What does differ is the **receipt**: with e-mail on, only a
+  request that was stored is acknowledged — to the address typed in the
+  form, one open request per address. Control characters in the text fields
+  are refused. It has a budget of its own,
   apart from the sign-in throttle: per ten minutes, 5 submissions per
   username, 10 per address and 100 in total. Nothing in a request is trusted: the reviewer chooses what is
   granted. An Editor reviews only requests naming at least one of their
   groups and can grant only their own groups (a mixed list is refused
   whole); for a group request linked to an existing account, not when that
-  account is an Admin or their own. A group request is tied to the
+  account is an Admin or their own — re-checked on the account row the
+  write claims (approval) or inside the write (rejection), so a requester
+  promoted while the page was open is not decided by an Editor. A group request is tied to the
   account's id, so it cannot be applied to a different account that later
   took the same username. Deleting an account closes its waiting requests
   in the same transaction, and approving a request whose account is gone

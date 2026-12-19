@@ -57,6 +57,13 @@ Out-of-scope app and user ids return `404` so guessed identifiers do not
 reveal another team's resources. Admin and break-glass sessions remain
 unrestricted.
 
+People can help themselves, when you allow it: with outgoing e-mail
+configured under **System**, the sign-in page offers a password-recovery
+link, and a public form lets visitors ask for an account — or signed-in
+people for more groups — which an Admin or the group's Editor approves. Both
+are off until switched on. See
+[Authentication](./authentication.md#password-recovery-and-access-requests).
+
 The same accounts gate **per-app visibility**: every spec can declare
 `access-groups` / `access-users` and only matching users see the card and
 reach `/app` / `/api` (specs with no access keys remain open to anyone) —

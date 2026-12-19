@@ -191,6 +191,10 @@ drill into any container.
       accent-aware, case-insensitive search across username, groups, and
       profile fields on SQLite and Postgres
 - [x] Password policy and password generator
+- [x] Outgoing e-mail (SMTP) configured in the admin, with a test button
+- [x] Password recovery by e-mailed single-use link
+- [x] Access requests (new account / more groups) with a review queue
+- [x] Easy-to-type first passwords, and expiry of first passwords
 - [x] Consolidated per-user edit page, including profile, groups, role,
       password reset, 2FA status/reset, and deletion
 - [x] Clearer admin navigation and titles: **Containers** and

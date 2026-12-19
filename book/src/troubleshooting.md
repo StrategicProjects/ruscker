@@ -162,6 +162,48 @@ strangers again: where each account signed in correctly is rebuilt
 from the audit log, and — with `RUSCKER_COOKIE_KEY` set — from the
 throttle's own memory, which also covers the token form.
 
+## The test e-mail fails, or is "accepted" and never arrives
+
+Save the settings first, then **System → Send test e-mail**. The page only
+says whether the server accepted the message or the test failed; the reason
+of a failure, when there is one to show, is in the process log — the **Logs**
+tab of the instance that tried to send.
+
+| What you see | What it means | What to do |
+|---|---|---|
+| The settings are refused when saving | Enabling needs the public portal URL, the server and the sender. The URL must be `https://` (plain `http://` only for the machine itself), match the portal's base path, and carry no user, query or fragment; the port must be 1–65535; storing a password needs `RUSCKER_MASTER_KEY`. | Fix the field the message names; the sender is a plain address or `Name <address>`. |
+| `invalid peer certificate` in **Logs** | The server's certificate cannot be verified: expired, self-signed, or issued for another name than the one you typed. | Use the name the certificate was issued for. If the relay is inside your own network and cannot be fixed, tick **Accept an invalid server certificate** — the connection stays encrypted, the server is no longer authenticated. |
+| A timeout | The machine running Ruscker cannot reach that server and port. | Test from that machine (`nc -vz host 587`); relays often accept connections only from certain networks. |
+| The server refuses the sign-in | Wrong user or password. | Type them again and save. |
+| The test fails before reaching the server | The stored password can no longer be decrypted: `RUSCKER_MASTER_KEY` is missing or is not the one it was saved with. | Restore the key, or type the password again and save. |
+| "Unencrypted" with a user or password is refused | Ruscker sends credentials without TLS only to `localhost`, `127.0.0.1` or `::1`. | Choose STARTTLS or TLS. |
+| Accepted, but nothing arrives | The relay took the message and it was dropped later: the sender's domain does not authorize that relay (SPF/DMARC), or the recipient's provider held it. | Use a sender the relay may send for; look in the spam folder; ask the relay's administrator. Several near-identical messages in a few seconds are often held back — one test at a time. |
+
+## "Forgot password" sends nothing
+
+For a submission it accepts, the page shows the same confirmation whether or
+not the account exists. No message is sent when: the account has no e-mail
+address, or shares its address with another account; or a link was already
+issued for that account in the last three minutes, even if it never arrived.
+(With e-mail disabled the page does not exist at all, and too many
+submissions get "too many attempts".) Check the address under **Users**, and
+the process log for a failed delivery. A link works once and for 30 minutes;
+a password or role change cancels it, and it only works while the account
+still has the e-mail address the link was sent to.
+
+## "Your first password has expired"
+
+The password is right, but it was assigned by someone else and its deadline —
+72 hours after it was assigned, unless configured otherwise — passed without
+the account replacing it. (The same message appears if Ruscker could not read
+the deadline from the database: it refuses rather than guess.) Assign a new
+one under **Users → Edit user → Password reset**, which starts a new period,
+or let the person use **Forgot password** if e-mail is enabled and the account
+has an e-mail address of its own. `server.initial-password-validity-hours`
+changes the period (`0` = no expiry) for passwords assigned after the restart;
+deadlines already set stay as they are. See
+[First passwords](./authentication.md#first-passwords).
+
 ## `429 Too Many Requests` from an API
 The spec's `api.rate-limit` is throttling the caller. The `Retry-After`
 header says when to retry. Behind a proxy, set

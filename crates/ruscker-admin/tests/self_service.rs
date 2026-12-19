@@ -293,6 +293,72 @@ async fn approving_a_request_creates_the_account_and_shows_the_password_once() {
     assert!(location.ends_with("flash=stale"), "{location}");
 }
 
+/// A first password stops working once its validity has passed; a new one
+/// from an administrator starts the clock again.
+#[tokio::test]
+async fn an_expired_first_password_cannot_sign_in() {
+    let (state, pool) = state_with_db().await;
+    let db = ConfigDb::Sqlite(pool.clone());
+    account(&db, "root", Role::Admin, &[], None).await;
+    db::users::create(&db, "carla", "FirstPass1!", Role::Viewer, true, &[], None).await.unwrap();
+    let expiry = |pool: sqlx::SqlitePool| async move {
+        let (at,): (Option<chrono::DateTime<chrono::Utc>>,) = sqlx::query_as(
+            "SELECT initial_password_expires_at FROM users WHERE username = 'carla'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        at
+    };
+    let at = expiry(pool.clone()).await.expect("a first password has an expiry");
+    let hours = (at - chrono::Utc::now()).num_minutes() as f64 / 60.0;
+    assert!((71.0..=72.1).contains(&hours), "expires in {hours} h");
+    // An account that does not owe a change has none.
+    let (root_at,): (Option<String>,) =
+        sqlx::query_as("SELECT initial_password_expires_at FROM users WHERE username = 'root'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(root_at.is_none());
+
+    assert!(sign_in(&state, "carla", "FirstPass1!").await.is_some(), "still valid");
+
+    sqlx::query("UPDATE users SET initial_password_expires_at = ? WHERE username = 'carla'")
+        .bind(chrono::Utc::now() - chrono::Duration::minutes(1))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _, cookie, body) =
+        call(&state, "POST", "/admin/login", "username=carla&password=FirstPass1%21", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(cookie.is_none(), "no session for an expired first password");
+    let locales = ruscker_admin::i18n::Locales::load().unwrap();
+    let said = ruscker_admin::i18n::Locale::ALL
+        .iter()
+        .map(|l| locales.t(*l, "admin-login-error-initial-expired", None))
+        .find(|text| body.contains(text.as_str()))
+        .expect("the page says why, in the page's language");
+    // A wrong password gets the ordinary answer, not the expiry one.
+    let (_, _, _, body) =
+        call(&state, "POST", "/admin/login", "username=carla&password=Wrong", None).await;
+    assert!(!body.contains(&said));
+
+    // The administrator assigns a new one: valid again, for a new period.
+    let admin = sign_in(&state, "root", "StartPass1!").await.unwrap();
+    let carla = db::users::fetch(&db, "carla").await.unwrap().unwrap();
+    let (status, _, _, _) = call(
+        &state,
+        "POST",
+        "/admin/users/carla/password",
+        &format!("account_id={}&password=Tuvo-Meka-47", carla.id),
+        Some(&admin),
+    )
+    .await;
+    assert!(status.is_redirection(), "{status}");
+    assert!(expiry(pool.clone()).await.unwrap() > chrono::Utc::now());
+    assert!(sign_in(&state, "carla", "Tuvo-Meka-47").await.is_some());
+}
+
 /// A group request belongs to ONE account. If that account is deleted and
 /// the username created again, approving the old request grants nothing.
 #[tokio::test]

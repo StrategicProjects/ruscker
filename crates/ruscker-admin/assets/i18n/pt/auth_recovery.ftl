@@ -66,6 +66,7 @@ mail-password-changed-body =
     Olá { $username },
 
     Sua senha foi alterada com sucesso. Caso não reconheça esta ação, procure o administrador imediatamente.
+mail-welcome-expires = Use-a logo: esta senha inicial deixa de valer { $hours } horas depois de emitida, e você escolherá a sua própria no primeiro acesso.
 mail-welcome-subject = Acesso liberado ao portal
 mail-welcome-no-apps = (Nenhum aplicativo específico listado; acesse o portal para visualizar os itens disponíveis.)
 mail-welcome-body =
@@ -139,4 +140,5 @@ admin-req-new-account-mailed = Ela também foi enviada à pessoa por e-mail. Est
 admin-req-new-account-not-mailed = Ela NÃO foi enviada por e-mail (o envio está desligado ou o pedido não tem endereço): entregue-a você mesmo à pessoa. Esta é a única vez em que aparece; a conta terá de escolher uma nova senha no primeiro acesso.
 admin-req-new-account-username = Usuário
 admin-req-new-account-password = Primeira senha
+admin-req-new-account-expires = Esta senha inicial deixa de valer em { $hours } horas se a conta não tiver feito o primeiro acesso.
 admin-req-flash-stale = Esta solicitação já foi analisada ou a conta vinculada não existe mais.

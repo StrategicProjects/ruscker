@@ -553,6 +553,14 @@ pub(crate) async fn send_welcome_email(
 
     let subject = state.locales.t(loc, "mail-welcome-subject", None);
     let mut body = state.locales.t(loc, "mail-welcome-body", Some(&args));
+    // Say so when the first password has a validity (0 = it has none).
+    let hours = db::users::initial_password_validity_hours();
+    if hours > 0 {
+        let mut args = fluent_bundle::FluentArgs::new();
+        args.set("hours", hours);
+        body.push_str("\n\n");
+        body.push_str(&state.locales.t(loc, "mail-welcome-expires", Some(&args)));
+    }
     if !cfg.welcome_notice.trim().is_empty() {
         body.push_str("\n\n");
         body.push_str(cfg.welcome_notice.trim());

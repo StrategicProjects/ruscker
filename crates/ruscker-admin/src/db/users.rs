@@ -80,6 +80,61 @@ pub fn normalize_email(raw: &str) -> Option<String> {
 /// single `@`, non-empty local part, domain with at least one dot and no
 /// leading/trailing/consecutive dots, max 254 chars, no whitespace or control
 /// characters.
+/// Hours a first / temporary password stays valid (`0` = forever). Set once
+/// at start-up from `server.initial-password-validity-hours`; process-wide
+/// because every writer of such a password needs it and none of them has
+/// the configuration at hand.
+static INITIAL_PASSWORD_VALIDITY_HOURS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(ruscker_config::schema::DEFAULT_INITIAL_PASSWORD_VALIDITY_HOURS);
+
+/// Set the validity of first / temporary passwords, in hours (`0` = forever).
+pub fn set_initial_password_validity_hours(hours: u32) {
+    INITIAL_PASSWORD_VALIDITY_HOURS.store(hours, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The validity of first / temporary passwords, in hours (`0` = forever).
+pub fn initial_password_validity_hours() -> u32 {
+    INITIAL_PASSWORD_VALIDITY_HOURS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// When a password written `now` stops working: only one the account must
+/// change (`must_change`) expires, and only when a validity is configured.
+fn initial_password_expiry(must_change: bool, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let hours = initial_password_validity_hours();
+    (must_change && hours > 0).then(|| now + chrono::Duration::hours(i64::from(hours)))
+}
+
+/// Whether the account still owes a password change AND the password it
+/// was given for that has expired. Such an account cannot sign in until an
+/// administrator (or a reset link) gives it a new password.
+pub async fn initial_password_expired(db: &ConfigDb, user_id: &str) -> Result<bool> {
+    let now = Utc::now();
+    let row: Option<(i64,)> = match db {
+        ConfigDb::Sqlite(pool) => sqlx::query_as(
+            "SELECT 1 FROM users
+              WHERE id = ? AND must_change_password = 1
+                AND initial_password_expires_at IS NOT NULL
+                AND initial_password_expires_at < ?",
+        )
+        .bind(user_id)
+        .bind(now)
+        .fetch_optional(pool)
+        .await,
+        ConfigDb::Postgres(pool) => sqlx::query_as(
+            "SELECT 1::BIGINT FROM users
+              WHERE id = $1 AND must_change_password = TRUE
+                AND initial_password_expires_at IS NOT NULL
+                AND initial_password_expires_at < $2",
+        )
+        .bind(user_id)
+        .bind(now)
+        .fetch_optional(pool)
+        .await,
+    }
+    .context("check first-password expiry")?;
+    Ok(row.is_some())
+}
+
 pub fn is_valid_email(raw: &str) -> bool {
     let email = raw.trim();
     if email.is_empty()
@@ -1191,8 +1246,9 @@ pub async fn create_with_profile(
             sqlx::query(
                 "INSERT INTO users
                    (id, username, password_hash, role, must_change_password,
-                    groups, setor, email, celular, created_at, updated_at, created_by)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    groups, setor, email, celular, created_at, updated_at, created_by,
+                    initial_password_expires_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(&username)
@@ -1206,6 +1262,7 @@ pub async fn create_with_profile(
             .bind(now)
             .bind(now)
             .bind(actor)
+            .bind(initial_password_expiry(must_change, now))
             .execute(&mut *tx)
             .await
             .with_context(|| format!("insert user {username}"))?;
@@ -1230,8 +1287,9 @@ pub async fn create_with_profile(
             sqlx::query(
                 "INSERT INTO users
                    (id, username, password_hash, role, must_change_password,
-                    groups, setor, email, celular, created_at, updated_at, created_by)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                    groups, setor, email, celular, created_at, updated_at, created_by,
+                    initial_password_expires_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             )
             .bind(&id)
             .bind(&username)
@@ -1245,6 +1303,7 @@ pub async fn create_with_profile(
             .bind(now)
             .bind(now)
             .bind(actor)
+            .bind(initial_password_expiry(must_change, now))
             .execute(&mut *tx)
             .await
             .with_context(|| format!("insert user {username}"))?;
@@ -1346,6 +1405,7 @@ async fn set_password_guarded(
             let row: Option<(String, i64)> = sqlx::query_as(
                 "UPDATE users
                     SET password_hash = ?, must_change_password = ?, updated_at = ?,
+                        initial_password_expires_at = ?,
                         auth_epoch = auth_epoch + 1
                   WHERE username = ?
                     AND (? IS NULL OR id = ?)
@@ -1355,6 +1415,7 @@ async fn set_password_guarded(
             .bind(&hash)
             .bind(must_change as i64)
             .bind(now)
+            .bind(initial_password_expiry(must_change, now))
             .bind(&username)
             .bind(guard_id)
             .bind(guard_id)
@@ -1387,6 +1448,7 @@ async fn set_password_guarded(
             let row: Option<(String, i64)> = sqlx::query_as(
                 "UPDATE users
                     SET password_hash = $1, must_change_password = $2, updated_at = $3,
+                        initial_password_expires_at = $7,
                         auth_epoch = auth_epoch + 1
                   WHERE username = $4
                     AND ($5::TEXT IS NULL OR id = $5)
@@ -1399,6 +1461,7 @@ async fn set_password_guarded(
             .bind(&username)
             .bind(guard_id)
             .bind(guard_epoch)
+            .bind(initial_password_expiry(must_change, now))
             .fetch_optional(&mut *tx)
             .await
             .with_context(|| format!("set password for {username}"))?;
@@ -2846,6 +2909,18 @@ mod tests {
             .expect("login ok");
         assert_eq!(u.role, Role::Editor);
         assert!(u.must_change_password);
+        // A first password carries an expiry (TIMESTAMPTZ arm): not yet
+        // expired, expired once the date is in the past.
+        assert!(!initial_password_expired(&db, &u.id).await.unwrap());
+        if let ConfigDb::Postgres(pool) = &db {
+            sqlx::query("UPDATE users SET initial_password_expires_at = $1 WHERE id = $2")
+                .bind(Utc::now() - chrono::Duration::minutes(1))
+                .bind(&u.id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        assert!(initial_password_expired(&db, &u.id).await.unwrap());
         // Groups column round-trips through the Postgres TEXT arm.
         assert_eq!(u.groups, vec!["leads".to_string()]);
         assert!(verify_login(&db, "ed", "wrong").await.unwrap().is_none());

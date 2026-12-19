@@ -61,6 +61,12 @@ server:
   # rows are deleted automatically. Default 180; 0 keeps everything.
   #activity-retention-days: 180
 
+  # For how many hours a first / temporary password works (one an
+  # administrator assigned and the account must change at sign-in). After
+  # that the account cannot sign in until it gets a new one. 0 = never
+  # expires. Default 72.
+  #initial-password-validity-hours: 72
+
   # OpenID Connect provider ("Sign in with Ruscker") for systems that
   # live outside this portal. Off unless enabled with an issuer.
   # `issuer` is this portal's PUBLIC base URL, including the subpath if

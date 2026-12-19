@@ -42,6 +42,9 @@
       <span class="text-[color:var(--text-muted)]">{{ self.t("admin-req-new-account-username") }}</span><span>{{ acct.username }}</span>
       <span class="text-[color:var(--text-muted)]">{{ self.t("admin-req-new-account-password") }}</span><span>{{ acct.password }}</span>
     </div>
+    {% if let Some(note) = self.expires_note() %}
+      <p class="text-xs text-[color:var(--text-muted)] mt-2">{{ note }}</p>
+    {% endif %}
   </div>
 {% endif %}
 

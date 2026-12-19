@@ -66,6 +66,7 @@ mail-password-changed-body =
     Bonjour { $username },
 
     Votre mot de passe a été modifié avec succès. Si vous n'êtes pas à l'origine de cette action, contactez un administrateur immédiatement.
+mail-welcome-expires = Utilisez-le rapidement : ce premier mot de passe cesse de fonctionner { $hours } heures après son émission, et vous choisirez le vôtre à la première connexion.
 mail-welcome-subject = Votre accès au portail est prêt
 mail-welcome-no-apps = (Aucune application spécifique répertoriée ; connectez-vous au portail pour voir les éléments disponibles.)
 mail-welcome-body =
@@ -139,4 +140,5 @@ admin-req-new-account-mailed = Il a aussi été envoyé à la personne par e-mai
 admin-req-new-account-not-mailed = Il n’a PAS été envoyé par e-mail (l’envoi est désactivé ou la demande n’a pas d’adresse) : remettez-le vous-même à la personne. Il n’est affiché qu’une seule fois ; le compte devra choisir un nouveau mot de passe à la première connexion.
 admin-req-new-account-username = Identifiant
 admin-req-new-account-password = Premier mot de passe
+admin-req-new-account-expires = Ce premier mot de passe cesse de fonctionner dans { $hours } heures si le compte ne s’est pas connecté.
 admin-req-flash-stale = Cette demande a déjà été traitée ou le compte lié n'existe plus.

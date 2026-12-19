@@ -64,11 +64,17 @@
          absent (cf. the #433 images-gallery regression). #}
       <span style="position:relative;display:block">
         <input type="password" name="password" required minlength="8" autocomplete="new-password"
-               placeholder="••••••••" title="{{ self.t("admin-users-password-rule") }}" style="padding-right:3.9rem">
+               placeholder="••••••••" title="{{ self.t("admin-users-password-rule") }}" style="padding-right:5.4rem">
         {# Generate a policy-compliant random password (#gen): fills the
            field, reveals it so the admin can read/copy what they will
            hand over. crypto.getRandomValues — never touches the server
            before submit. #}
+        <button type="button" tabindex="-1" class="pw-gen-simple"
+                title="{{ self.t("admin-users-generate-simple-password") }}"
+                aria-label="{{ self.t("admin-users-generate-simple-password") }}"
+                style="position:absolute;right:56px;top:50%;transform:translateY(-50%);background:none;border:0;cursor:pointer;color:var(--text-muted);line-height:0;padding:0">
+          <i class="ti ti-key" aria-hidden="true"></i>
+        </button>
         <button type="button" tabindex="-1" class="pw-gen"
                 title="{{ self.t("admin-users-generate-password") }}"
                 style="position:absolute;right:32px;top:50%;transform:translateY(-50%);background:none;border:0;cursor:pointer;color:var(--text-muted);line-height:0;padding:0">
@@ -347,10 +353,37 @@
   // required class + the rest from an unambiguous alphabet (no 0/O,
   // 1/l/I), Fisher-Yates shuffled with crypto randomness. 14 chars.
   document.addEventListener('click', function (e) {
-    var btn = e.target.closest && e.target.closest('.pw-gen');
+    var btn = e.target.closest && e.target.closest('.pw-gen, .pw-gen-simple');
     if (!btn) return;
     var input = btn.parentNode.querySelector('input');
     if (!input) return;
+    if (btn.classList.contains('pw-gen-simple')) {
+      // Easy-to-type first password, e.g. "Tuvo-Meka-47": two made-up
+      // consonant-vowel words, a hyphen between, two digits. Still inside
+      // the password policy (upper, lower, digit, symbol, 12 chars) and
+      // about a billion combinations — acceptable ONLY because the account
+      // must replace it at the first sign-in and guesses are throttled.
+      var cons = 'bdfgkmnprstvz', vow = 'aeiou', dig = '23456789';
+      // Made-up words now and then spell a real one: draw again when it
+      // is one nobody should be handed as a password.
+      var avoid = ' puta puto puti foda fode fodi fodo teta piru pika piku pedo nazi gozo goza gozi kaka koko pipi fede fedo nabo tara sida zika rabo buzu peni peba dadu ';
+      var r = new Uint32Array(10);
+      var word = function (o) {
+        return cons[r[o] % cons.length].toUpperCase() + vow[r[o + 1] % vow.length]
+             + cons[r[o + 2] % cons.length] + vow[r[o + 3] % vow.length];
+      };
+      var w1, w2;
+      do {
+        crypto.getRandomValues(r);
+        w1 = word(0); w2 = word(4);
+      } while (avoid.indexOf(' ' + w1.toLowerCase() + ' ') >= 0 || avoid.indexOf(' ' + w2.toLowerCase() + ' ') >= 0);
+      input.value = w1 + '-' + w2 + '-' + dig[r[8] % dig.length] + dig[r[9] % dig.length];
+      input.type = 'text';
+      var eyeS = btn.parentNode.querySelector('.pw-reveal i');
+      if (eyeS) eyeS.className = 'ti ti-eye-off';
+      input.focus();
+      return;
+    }
     var lower = 'abcdefghjkmnpqrstuvwxyz', upper = 'ABCDEFGHJKMNPQRSTUVWXYZ',
         digit = '23456789', special = '!@#$%&*+-_?';
     var all = lower + upper + digit + special;

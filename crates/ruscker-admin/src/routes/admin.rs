@@ -572,6 +572,26 @@ async fn login_submit(
         }
     };
 
+    // The password is right, but it was a first / temporary one and its
+    // validity ran out: no session. The attempt stays counted as a failure.
+    // Told only to someone who typed the right password, so it gives a
+    // guesser nothing they can use. A failed check refuses (closed).
+    if db::users::initial_password_expired(pool, &user.id).await.unwrap_or(true) {
+        let key = format!("login.failed|{address}");
+        state.activity.record_limited(
+            "login.failed",
+            &key,
+            LOGIN_FAILED_ROWS_PER_MINUTE,
+            crate::activity::ActivityEvent::login_failed(
+                Some(user.username.clone()),
+                "initial-password-expired",
+            )
+            .with_client(client),
+        );
+        return login_error(&state, loc, theme, "initial-expired", false, next.clone().unwrap_or_default())
+            .await;
+    }
+
     remember_sign_in(&state, state.login_limiter.success(attempt), verified_at).await;
     forget_if_password_changed(&state, &user.username, verified_at).await;
     // Minted at the generation read in the same row as the password and

@@ -124,14 +124,15 @@ What's in the box:
   dates sort by instant. The process-log terminal also shows viewer-local
   times, follows new lines with finite cursor requests, pauses while hidden
   and never occupies a persistent browser connection.
-- **E-mail and self-service access** — optional, all off until enabled under
-  **System**: SMTP settings typed in the admin (password stored encrypted,
-  a test button, STARTTLS required), password recovery by a single-use
+- **E-mail and self-service access** — outgoing e-mail and access requests
+  are each off until enabled under **System**: SMTP settings typed in the
+  admin (password stored encrypted, a test button, STARTTLS or implicit TLS
+  with the certificate verified), password recovery by a single-use
   30-minute link, welcome e-mails, and access requests — a public form for
   new accounts and a signed-in one for more groups — reviewed by an Admin or
-  the group's Editor. First passwords can be generated in an easy-to-type
-  form and expire after 72 hours
-  (`server.initial-password-validity-hours`).
+  the group's Editor. Independently of e-mail, first passwords can be
+  generated in an easy-to-type form and expire 72 hours after they are
+  assigned (`server.initial-password-validity-hours`).
 - **Containers dashboard** — CPU/memory sparklines, live-follow logs and
   stop/restart controls, refreshed every five seconds by polling
   `GET /admin/dashboard/snapshot`.

@@ -70,8 +70,8 @@ what's next.
   MFA, and opt-in ShinyProxy-compatible identity headers plus selected
   profile claims for authenticated apps.
 - **Self-service accounts**, optional: password recovery by e-mailed link,
-  access requests reviewed in the admin, welcome e-mails, and first
-  passwords that are easy to type and expire.
+  access requests reviewed in the admin, and welcome e-mails. First passwords
+  can be made easy to type, and they expire.
 - **Container backend** (Docker) that spawns app containers on demand,
   applies per-container CPU/memory limits, and reaps idle ones. Per-spec
   `container-env` and `container-cmd` let you configure notebook servers

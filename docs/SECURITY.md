@@ -526,7 +526,9 @@ Status: living document. Tracks the Phase 5 security audit
 
 ### 2.0 E-mail, password recovery and access requests (optional)
 
-Everything here is off until an Admin enables it under **System**.
+Outgoing e-mail and access requests are each off until an Admin enables
+them under **System**. First passwords — forced change, expiry, the
+easy-to-type generator — do not depend on either.
 
 - **SMTP settings live in the database**, typed in the admin; nothing is
   read from the environment or the YAML. The SMTP password is encrypted
@@ -535,37 +537,54 @@ Everything here is off until an Admin enables it under **System**.
   links in messages are built from the configured URL, **never from the
   request's `Host` header**.
 - **Transport.** STARTTLS and implicit TLS verify the server's certificate
-  chain and name. STARTTLS is *required*, not opportunistic — a server that
-  does not offer it is refused. The unencrypted mode never sends
-  credentials, except to loopback. *Accept an invalid server certificate*
+  chain and name. When STARTTLS is the chosen mode it is *required*, not
+  opportunistic — a server that does not offer it is refused. The
+  unencrypted mode sends credentials only to `localhost`, `127.0.0.1` or
+  `::1` (a list of names, not a test of where the server runs). *Accept an invalid server certificate*
   (off by default) drops both checks for relays that cannot be verified:
   the session stays encrypted but the server is not authenticated, so an
   attacker on the path could read the SMTP password and the messages.
-- **Recipient.** The address is parsed as a bare mailbox by the same rule
-  the validator uses; an address carrying display-name or list syntax is
-  rejected instead of being reinterpreted by the mail library.
+- **Recipient.** Account addresses are validated as bare addresses —
+  display-name and list syntax are refused — and the mailer separately
+  parses each recipient as a single address before sending. The two checks
+  are not identical: an address the form accepted can still be refused at
+  delivery.
+- **Delivery is best effort.** Messages wait in memory (64 at most) and are
+  sent one at a time; a full queue, a disabled mailer or a refused send
+  drops the message with a log line and no retry. No page reports delivery.
 - **Reset links.** A random token, stored only as a hash, single use, valid
   30 minutes, and bound to the account's authentication generation and
-  e-mail address at issue: a password, role or e-mail change — or another
-  link of the same account being used — closes it. Redemption re-checks all
+  e-mail address at issue. A password or role change — or another link of
+  the same account being used — closes it for good. An e-mail change makes
+  it unusable only while the address differs: if the original address is
+  put back within the 30 minutes, an unused link works again. Redemption re-checks all
   of that inside the transaction that writes the password. A reset ends the
   account's sessions and trusted-device grants and does **not** remove
-  two-step verification. The request page answers identically for known and
-  unknown accounts; an address shared by two accounts recovers neither; one
-  link per account every three minutes; the form is throttled per account
-  key and per address. *Known gap:* the response time of the page is not
-  equalized between the two cases.
-- **Access requests.** The public form is unauthenticated input: fields are
-  length-bounded, one open request per username and per e-mail, at most 500
-  waiting, throttled per address, and nothing in it is trusted — the
-  reviewer chooses what is granted. An Editor reviews only requests naming
-  one of their groups, never for an Admin account or for themselves, and
-  grants only their own groups. A group request is tied to the account's
-  id, so it cannot be applied to a different account that later took the
-  same username. Approvals and rejections are audited.
+  two-step verification. An accepted submission shows the same
+  confirmation for known and unknown accounts; an address shared by two
+  accounts recovers neither; for three minutes after a link is issued no
+  other is issued for that account (a check, not a lock: two simultaneous
+  submissions can both pass); the form is throttled per submitted
+  identifier and per address. *Known gap:* the response time of the page is
+  not equalized between the two cases.
+- **Access requests.** The public form is unauthenticated input. E-mail is
+  limited to 254 bytes, name and department to 200 characters, groups to
+  500, justification to 2,000; the username has a restricted alphabet but
+  *no length limit of its own*. The form refuses a second open request for
+  the same username or e-mail and stops while 500 requests are waiting, and
+  it is throttled per username key and per address — all checks at
+  submission, not database constraints, so concurrent submissions can
+  overlap. Nothing in a request is trusted: the reviewer chooses what is
+  granted. An Editor reviews only requests naming at least one of their
+  groups and can grant only their own groups (a mixed list is refused
+  whole); for a group request linked to an existing account, not when that
+  account is an Admin or their own. A group request is tied to the
+  account's id, so it cannot be applied to a different account that later
+  took the same username; such a request stays pending until rejected.
+  Approvals and rejections are audited.
 - **First passwords.** The password generated on approval is shown once to
-  the reviewer over a `no-store` response and, when e-mail works, sent to
-  the person — **e-mail is not a confidential channel**, which is why such a
+  the reviewer over a `no-store` response and, when e-mail is enabled,
+  queued for the person — **e-mail is not a confidential channel**, which is why such a
   password is temporary. Any password assigned by someone else forces a
   change at the first sign-in and **expires** after
   `server.initial-password-validity-hours` (72 by default): a correct but
@@ -573,7 +592,8 @@ Everything here is off until an Admin enables it under **System**.
   easy-to-type format (`Tuvo-Meka-47`) has about 2^30 combinations; it
   relies on that expiry, the forced change and the sign-in throttle, and is
   not meant for a password that stays. Setting the validity to `0` removes
-  one of the three.
+  one of the three. The deadline is stored when the password is assigned:
+  changing the setting affects later assignments only.
 
 ### 2.1 OpenID Connect provider (optional)
 

@@ -9,6 +9,38 @@ the [GitHub releases page](https://github.com/StrategicProjects/ruscker/releases
 
 ---
 
+## v0.2.64 — 2026-12-19
+
+- **Outgoing e-mail.** **System** has an e-mail (SMTP) section: server,
+  port, connection security, sender, user and password (stored
+  encrypted), the portal's public address, and a **send test** button.
+  Nothing is sent until it is switched on, and it cannot be switched on
+  without the public address, the server and the sender. For a server
+  whose certificate cannot be verified there is an explicit option to
+  accept it, off by default. Contributed by Hugo Medeiros.
+- **Password recovery by link.** With e-mail on, the sign-in page offers
+  "forgot my password": the account receives a link, valid for a short
+  time and for one use, bound to the account as it was when the link was
+  issued — changing the password, the e-mail or the role cancels it.
+- **Access requests.** A visitor can ask for an account, and a signed-in
+  person for more groups; the requests wait in **Requests** for an
+  Admin, or for an Editor of one of the requested groups. Approving a new
+  account generates its first password, shown once to the reviewer and
+  sent by e-mail when e-mail is on. Off until enabled in **System**.
+- **Welcome e-mail** for new accounts, with the applications the person
+  can open.
+- **A first password that is easy to type.** Next to the random
+  generator in **Users**, a second button fills in one such as
+  `Tuvo-Meka-47`; request approval uses the same format.
+- **First passwords expire.** A password an administrator assigns stops
+  working 72 hours later if the account has not signed in and replaced
+  it; the sign-in page says so and a new one starts the clock again. Set
+  `server.initial-password-validity-hours` (`0` disables). Accounts that
+  were already waiting for a first sign-in are not affected.
+
+Two database migrations (0049, 0050): the package updater holds this
+release unless migrations are allowed.
+
 ## v0.2.63 — 2026-12-18
 
 - **One e-mail per account.** Creating or editing a user, and the CSV

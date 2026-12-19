@@ -593,11 +593,25 @@ pub(crate) async fn send_welcome_email(
     }
 
     // The message carries a working password and may wait minutes for its
-    // turn: it is tied to the account as it is now, and checked again when
-    // it leaves (address corrected → the new address; password replaced or
-    // account gone → not sent).
-    let follows = match db::users::account_ref(db, username).await {
-        Ok(Some((user_id, _, auth_epoch))) => Some(crate::mailer::AccountMail { user_id, auth_epoch }),
+    // turn: it is tied to the account AND to this very password, and
+    // checked again when it leaves (address corrected → the new address;
+    // password replaced, expired or account gone → not sent). The password
+    // is verified against what is stored now, so a username that changed
+    // hands — or got another password — since the caller's write cannot
+    // have this one mailed to it.
+    let follows = match db::users::id_and_password_hash(db, username).await {
+        Ok(Some((user_id, stored))) => {
+            let plain = initial_password.to_string();
+            let check = stored.clone();
+            let matches = tokio::task::spawn_blocking(move || db::users::verify_password(&plain, &check))
+                .await
+                .unwrap_or(false);
+            if !matches {
+                tracing::warn!("the account's password changed before its welcome e-mail was written; not sending it");
+                return false;
+            }
+            Some(crate::mailer::AccountMail::new(user_id, &stored))
+        }
         // No such account (any more): nothing to send a first password for.
         Ok(None) => return false,
         Err(e) => {

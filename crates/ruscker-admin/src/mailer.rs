@@ -133,32 +133,51 @@ pub struct MailMessage {
     pub follows: Option<AccountMail>,
 }
 
-/// The account a queued message was written for, as it was then.
+/// The account, and the exact password, a queued message was written for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountMail {
     pub user_id: String,
-    /// The account's authentication generation: moves when its password
-    /// (or role) changes.
-    pub auth_epoch: i64,
+    /// SHA-256 of the account's stored password hash when the message was
+    /// written. It changes when — and only when — the password does: a
+    /// role change leaves it alone, a deleted-and-recreated username has
+    /// another id and another hash.
+    password_mark: String,
+}
+
+impl AccountMail {
+    pub fn new(user_id: String, stored_password_hash: &str) -> Self {
+        Self { user_id, password_mark: Self::mark(stored_password_hash) }
+    }
+
+    fn mark(stored_password_hash: &str) -> String {
+        let digest = ring::digest::digest(&ring::digest::SHA256, stored_password_hash.as_bytes());
+        hex::encode(digest.as_ref())
+    }
 }
 
 /// For a message that [follows](MailMessage::follows) an account, decide at
 /// send time where it goes — a message may wait minutes for its turn or a
 /// retry. `Ok(false)`: do not send it — the account is gone, has no address
-/// any more, or its password was replaced since (the message would carry a
-/// password that no longer works). When the account's address was changed,
-/// typically to fix a typo, the message goes to the address it has NOW.
+/// any more, its password was replaced since, or the first password has
+/// expired (the message would carry a password that no longer works). When
+/// the account's address was changed, typically to fix a typo, the message
+/// goes to the address it has NOW.
+///
+/// What this cannot undo: a send that was already under way, or that the
+/// server accepted without our hearing so, may have reached the OLD
+/// address. An administrator who corrects an address after a first
+/// password was issued should reset that password.
 async fn settle_recipient(db: &ConfigDb, msg: &mut MailMessage) -> Result<bool> {
     let Some(account) = msg.follows.as_ref() else {
         return Ok(true);
     };
-    let Some((email, epoch)) = crate::db::users::mail_target(db, &account.user_id).await? else {
+    let Some(target) = crate::db::users::mail_target(db, &account.user_id).await? else {
         return Ok(false);
     };
-    if epoch != account.auth_epoch {
+    if AccountMail::mark(&target.password_hash) != account.password_mark || !target.first_password_usable {
         return Ok(false);
     }
-    let Some(email) = email.as_deref().and_then(crate::db::users::normalize_email) else {
+    let Some(email) = target.email.as_deref().and_then(crate::db::users::normalize_email) else {
         return Ok(false);
     };
     if !email.eq_ignore_ascii_case(msg.to.trim()) {
@@ -597,7 +616,28 @@ pub fn spawn(sink: &MailSink, db: ConfigDb, master_key: MasterKey) -> tokio::tas
 
 /// Try one waiting message; put it back for later when the failure may pass.
 async fn deliver(db: &ConfigDb, master_key: &MasterKey, outbox: &mut Outbox, mut w: Waiting) {
-    let (to, subject) = (w.msg.to.clone(), w.msg.subject.clone());
+    let subject = w.msg.subject.clone();
+    // Where it goes is settled FIRST: the spacing per recipient and the
+    // log lines below must be about the address actually written to.
+    let queued_to = w.msg.to.clone();
+    let settled = settle_recipient(db, &mut w.msg).await;
+    if matches!(settled, Ok(false)) {
+        tracing::warn!(%subject, "the account changed while its e-mail waited; not sending it");
+        return;
+    }
+    if w.msg.to != queued_to {
+        // The new address may have been written to a moment ago: wait its
+        // turn like any other message to it. Not an attempt.
+        let ready = outbox.ready_at(&w);
+        if ready > tokio::time::Instant::now() {
+            let attempts = w.attempts;
+            if !outbox.push(w.msg, attempts, ready) {
+                tracing::warn!(%subject, "too many e-mails waiting; giving up on one");
+            }
+            return;
+        }
+    }
+    let to = w.msg.to.clone();
     // (may it pass?, the error)
     let result = match load_config(db, master_key).await {
         Ok(cfg) if !cfg.enabled => {
@@ -606,14 +646,10 @@ async fn deliver(db: &ConfigDb, master_key: &MasterKey, outbox: &mut Outbox, mut
         }
         // The error is kept as TEXT with the login's secrets cut out (a
         // server may quote back what it was sent): it only goes to the log.
-        Ok(cfg) => match settle_recipient(db, &mut w.msg).await {
-            Ok(true) => send_now(&cfg, &w.msg)
+        Ok(cfg) => match settled {
+            Ok(_) => send_now(&cfg, &w.msg)
                 .await
                 .map_err(|e| (is_retryable(&e), redact_secrets(&cfg, &format!("{e:#}")))),
-            Ok(false) => {
-                tracing::warn!(%subject, "the account changed while its e-mail waited; not sending it");
-                return;
-            }
             // The account could not be read just now: that may pass.
             Err(e) => Err((true, format!("read the account: {e:#}"))),
         },
@@ -798,9 +834,9 @@ mod tests {
         users::create(&db, "root", "StartPass1!", crate::auth::Role::Admin, false, &[], None).await.unwrap();
         users::create(&db, "nina", "FirstPass1!", crate::auth::Role::Viewer, true, &[], None).await.unwrap();
         users::update_profile(&db, "nina", None, Some("nnia@example.org"), None, None).await.unwrap();
-        let (id, _, epoch) = users::account_ref(&db, "nina").await.unwrap().unwrap();
+        let (id, hash) = users::id_and_password_hash(&db, "nina").await.unwrap().unwrap();
         let queued = || MailMessage {
-            follows: Some(AccountMail { user_id: id.clone(), auth_epoch: epoch }),
+            follows: Some(AccountMail::new(id.clone(), &hash)),
             ..mail("nnia@example.org")
         };
 
@@ -825,13 +861,65 @@ mod tests {
         users::update_profile(&db, "nina", None, Some("nina@example.org"), None, None).await.unwrap();
         assert!(settle_recipient(&db, &mut queued()).await.unwrap());
 
+        // A role change is not a password change: still sent.
+        users::set_role(&db, "nina", crate::auth::Role::Editor, None).await.unwrap();
+        assert!(settle_recipient(&db, &mut queued()).await.unwrap());
+
+        // The first password expired: it would be refused at sign-in.
+        let pool = match &db { ConfigDb::Sqlite(p) => p.clone(), _ => unreachable!() };
+        sqlx::query("UPDATE users SET initial_password_expires_at = ? WHERE id = ?")
+            .bind(chrono::Utc::now() - chrono::Duration::hours(1))
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!settle_recipient(&db, &mut queued()).await.unwrap());
+        sqlx::query("UPDATE users SET initial_password_expires_at = NULL WHERE id = ?")
+            .bind(&id).execute(&pool).await.unwrap();
+        assert!(settle_recipient(&db, &mut queued()).await.unwrap());
+
         // The password is replaced: the queued one no longer works.
         users::set_password(&db, "nina", "OtherPass2!", true, None).await.unwrap();
+        assert!(!settle_recipient(&db, &mut queued()).await.unwrap());
+
+        // The same username deleted and created again is another account.
+        users::delete(&db, "nina", None).await.unwrap();
+        users::create(&db, "nina", "FirstPass1!", crate::auth::Role::Viewer, true, &[], None).await.unwrap();
+        users::update_profile(&db, "nina", None, Some("other@example.org"), None, None).await.unwrap();
         assert!(!settle_recipient(&db, &mut queued()).await.unwrap());
 
         // The account is deleted.
         users::delete(&db, "nina", None).await.unwrap();
         assert!(!settle_recipient(&db, &mut queued()).await.unwrap());
+    }
+
+    /// A message whose address was corrected waits the corrected
+    /// address's turn — it is put back, not sent two seconds after another
+    /// message to the same person, and that is not counted as an attempt.
+    #[tokio::test]
+    async fn a_corrected_address_keeps_the_recipient_spacing() {
+        use crate::db::users;
+        let db = ConfigDb::Sqlite(crate::db::open_memory().await.unwrap());
+        let key = MasterKey::default();
+        users::create(&db, "nina", "FirstPass1!", crate::auth::Role::Viewer, true, &[], None).await.unwrap();
+        users::update_profile(&db, "nina", None, Some("nina@example.org"), None, None).await.unwrap();
+        let (id, hash) = users::id_and_password_hash(&db, "nina").await.unwrap().unwrap();
+
+        let now = tokio::time::Instant::now();
+        let mut outbox = Outbox::default();
+        // Something was just delivered to the right address.
+        outbox.tried(&mail("nina@example.org"), now, true);
+        let waiting = Waiting {
+            due: now,
+            msg: MailMessage { follows: Some(AccountMail::new(id, &hash)), ..mail("nnia@example.org") },
+            attempts: 0,
+        };
+        deliver(&db, &key, &mut outbox, waiting).await;
+
+        let back = outbox.waiting.front().expect("put back to wait");
+        assert_eq!(back.msg.to, "nina@example.org");
+        assert_eq!(back.attempts, 0);
+        assert!(outbox.ready_at(back) >= now + RECIPIENT_SPACING);
     }
 
     /// What a server quotes back is cut out of a failure reason.

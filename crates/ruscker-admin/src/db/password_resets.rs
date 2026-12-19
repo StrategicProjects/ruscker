@@ -286,8 +286,6 @@ pub async fn consume_and_set_password(
     new_password_hash: &str,
 ) -> Result<Option<ConsumedReset>> {
     let token_hash = hash_token(raw_token);
-    let now: DateTime<Utc> = Utc::now();
-
     match db {
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin reset tx (sqlite)")?;
@@ -301,6 +299,9 @@ pub async fn consume_and_set_password(
                 .execute(&mut *tx)
                 .await
                 .context("lock reset token (sqlite)")?;
+            // The clock is read AFTER the wait for the lock: a link that
+            // expired while waiting is expired.
+            let now: DateTime<Utc> = Utc::now();
             let row: Option<(String, String, Option<String>, String)> = sqlx::query_as(
                 "SELECT u.id, u.username, u.email, t.purpose
                    FROM password_reset_tokens t
@@ -410,6 +411,8 @@ pub async fn consume_and_set_password(
             .fetch_optional(&mut *tx)
             .await
             .context("lock account for reset (postgres)")?;
+            // Read the clock after the wait for the lock (see SQLite above).
+            let now: DateTime<Utc> = Utc::now();
             let row: Option<(String, String, Option<String>, String)> = sqlx::query_as(
                 "SELECT u.id, u.username, u.email, t.purpose
                    FROM password_reset_tokens t

@@ -1116,25 +1116,64 @@ pub async fn verify_login_with_epoch(
     }
 }
 
-/// The e-mail address and authentication generation of the account with
-/// this id; `None` when it does not exist. What a queued first password is
-/// checked against at the moment it is sent.
-pub async fn mail_target(db: &ConfigDb, user_id: &str) -> Result<Option<(Option<String>, i64)>> {
-    let row: Option<(Option<String>, i64)> = match db {
+/// What a queued first password is checked against at the moment it is
+/// sent: the account's address, its stored password hash, and whether that
+/// password is still a first password that has not expired. `None` when no
+/// account has this id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailTarget {
+    pub email: Option<String>,
+    pub password_hash: String,
+    /// Still to be changed at first sign-in, and not past its validity.
+    pub first_password_usable: bool,
+}
+
+pub async fn mail_target(db: &ConfigDb, user_id: &str) -> Result<Option<MailTarget>> {
+    type Row = (Option<String>, String, bool, Option<DateTime<Utc>>);
+    let row: Option<Row> = match db {
+        ConfigDb::Sqlite(pool) => sqlx::query_as(
+            "SELECT email, password_hash, must_change_password, initial_password_expires_at
+               FROM users WHERE id = ?",
+        )
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await,
+        ConfigDb::Postgres(pool) => sqlx::query_as(
+            "SELECT email, password_hash, must_change_password, initial_password_expires_at
+               FROM users WHERE id = $1",
+        )
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await,
+    }
+    .context("mail target of an account")?;
+    Ok(row.map(|(email, password_hash, must_change, expires_at)| MailTarget {
+        email,
+        password_hash,
+        first_password_usable: must_change && expires_at.is_none_or(|at| at > Utc::now()),
+    }))
+}
+
+/// The id and stored password hash of the account with this username;
+/// `None` when it does not exist. Used to tie a first-password e-mail to
+/// the exact password it carries.
+pub async fn id_and_password_hash(db: &ConfigDb, username: &str) -> Result<Option<(String, String)>> {
+    let username = normalize_username(username);
+    let row: Option<(String, String)> = match db {
         ConfigDb::Sqlite(pool) => {
-            sqlx::query_as("SELECT email, auth_epoch FROM users WHERE id = ?")
-                .bind(user_id)
+            sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ?")
+                .bind(&username)
                 .fetch_optional(pool)
                 .await
         }
         ConfigDb::Postgres(pool) => {
-            sqlx::query_as("SELECT email, auth_epoch FROM users WHERE id = $1")
-                .bind(user_id)
+            sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
+                .bind(&username)
                 .fetch_optional(pool)
                 .await
         }
     }
-    .context("mail target of an account")?;
+    .with_context(|| format!("password hash of {username}"))?;
     Ok(row)
 }
 

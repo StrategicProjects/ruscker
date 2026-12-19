@@ -578,8 +578,11 @@ easy-to-type generator — do not depend on either.
   page says only whether the message was **handed to the queue**. A queued
   first password is checked against its account at the moment it is sent:
   if the account's address was corrected while it waited, it goes to the
-  address the account has now; if the password was replaced meanwhile, the
-  address removed or the account deleted, it is not sent.
+  address the account has now; if the password was replaced meanwhile or
+  has expired, the address removed or the account deleted, it is not sent.
+  This does not recall a message already handed to the server: after
+  correcting an address to which a first password may have gone, reset
+  that password.
   The reason shown after a failed test e-mail has the SMTP password cut
   out, in clear and in the base64 forms it is sent in.
 - **Reset links.** A random token, stored only as a hash, single use, valid

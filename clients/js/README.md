@@ -175,6 +175,13 @@ A "Change password" link: `sso.passwordChangeUrl()` (backend) or
 portal signs the person in if needed and links back to the client's
 System address.
 
+Two more links, both fixed paths with no network call (since 0.3.0):
+`sso.passwordRecoveryUrl()` (or `passwordRecoveryUrl({ issuer })` in the browser) returns `{issuer}/admin/forgot-password` and `sso.accessRequestUrl()` (or `accessRequestUrl({ issuer })`) returns
+`{issuer}/request-access`. The portal serves the first only while outgoing
+e-mail is enabled there and the second only while access requests are
+enabled; otherwise it answers 404, so show each link only when you know
+your portal has the page.
+
 ### Noticing that the portal session ended: `prompt: "none"`
 
 The portal's tokens live five minutes; your session lives longer. When

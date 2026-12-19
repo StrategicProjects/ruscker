@@ -136,6 +136,24 @@ export function buildPasswordChangeUrl(issuer: string, clientId: string): string
   return `${trimSlash(issuer)}/admin/account/password?${new URLSearchParams({ client_id: clientId })}`;
 }
 
+/**
+ * The portal's "forgot my password" page: `{issuer}/admin/forgot-password`.
+ * A fixed path, no network call. The page exists only while the portal has
+ * outgoing e-mail enabled; otherwise the portal answers 404.
+ */
+export function buildPasswordRecoveryUrl(issuer: string): string {
+  return `${trimSlash(issuer)}/admin/forgot-password`;
+}
+
+/**
+ * The portal's public "request access" form: `{issuer}/request-access`.
+ * A fixed path, no network call. The form exists only while the portal has
+ * access requests enabled; otherwise the portal answers 404.
+ */
+export function buildAccessRequestUrl(issuer: string): string {
+  return `${trimSlash(issuer)}/request-access`;
+}
+
 /** Anything a callback query can arrive as. */
 export type CallbackInput = string | URL | URLSearchParams | Record<string, string | string[] | undefined>;
 

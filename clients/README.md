@@ -127,6 +127,28 @@ It is a fixed path, not in discovery, and makes no network call. The
 portal signs the person in if needed, and its page links back to the
 client's registered *System address*.
 
+### Password recovery and access requests (since 0.3.0)
+
+Two functions, each returning a fixed path with no query and no network
+call:
+
+* password recovery: `{issuer}/admin/forgot-password`;
+* access request: `{issuer}/request-access`.
+
+`{issuer}` loses a trailing `/` first, as everywhere else. Neither is in
+discovery, and the portal serves each only while the feature is on
+(outgoing e-mail for the first, access requests for the second); otherwise
+it answers 404. The packages do not probe: the application shows the link
+when its operator knows the portal has the page. Neither page returns the
+person to the application.
+
+| | recovery | access request |
+|---|---|---|
+| TypeScript | `passwordRecoveryUrl` | `accessRequestUrl` |
+| Python, Rust | `password_recovery_url` | `access_request_url` |
+| Go | `PasswordRecoveryURL` | `AccessRequestURL` |
+| R | `sso_recovery_url` | `sso_access_request_url` |
+
 ### What the packages do not do
 
 * Sessions. After a sign-in the application issues its own session, as
@@ -145,12 +167,14 @@ client's registered *System address*.
 | Python | [PyPI](https://pypi.org/project/ruscker-sso/) | `pip install ruscker-sso` |
 | Rust | [crates.io](https://crates.io/crates/ruscker-sso) | `ruscker-sso = "0.2"` |
 | Go | [pkg.go.dev](https://pkg.go.dev/github.com/StrategicProjects/ruscker/clients/go) | `go get github.com/StrategicProjects/ruscker/clients/go` |
-| R | from the repository (CRAN submission pending) | `remotes::install_github("StrategicProjects/ruscker", subdir = "clients/r")` |
+| R | [CRAN](https://cran.r-project.org/package=rusckersso) | `install.packages("rusckersso")` |
 
-The versions are `0.2.0` (sign-out, the password page, `prompt=none`),
-except R: `0.1.0` was sent to CRAN and is under review, and the
-repository carries the development version `0.1.0.9000` with the new
-functions. The contract above is what stays stable.
+`0.2.0` added sign-out, the password page and `prompt=none`; `0.3.0` adds
+the recovery and access-request addresses. The R package went from `0.1.0`
+straight to `0.3.0`: until that version is on CRAN, the functions added
+after `0.1.0` come from the repository
+(`remotes::install_github("StrategicProjects/ruscker", subdir = "clients/r")`).
+The contract above is what stays stable.
 
 ## Testing against a real provider
 

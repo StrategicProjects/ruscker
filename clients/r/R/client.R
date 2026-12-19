@@ -219,6 +219,54 @@ sso_password_url <- function(client) {
   )
 }
 
+#' The portal's "forgot my password" page
+#'
+#' Returns the address of the page where a person asks for a link to choose
+#' a new password. It is a fixed path on the portal and makes no network
+#' call. The portal serves the page only while outgoing e-mail is enabled
+#' there; otherwise it answers 404, so offer the link only when you know the
+#' portal has it.
+#'
+#' @param client A client from [sso_client()].
+#' @return The address, a single string.
+#' @seealso [sso_password_url()], [sso_access_request_url()]
+#' @examples
+#' client <- sso_client(
+#'   issuer = "https://portal.example.org",
+#'   client_id = "my-app",
+#'   client_secret = "from-an-environment-variable",
+#'   redirect_uri = "https://app.example.org/"
+#' )
+#' sso_recovery_url(client)
+#' @export
+sso_recovery_url <- function(client) {
+  paste0(sub("/+$", "", client$issuer), "/admin/forgot-password")
+}
+
+#' The portal's "request access" form
+#'
+#' Returns the address of the public form where someone without an account
+#' asks for one. It is a fixed path on the portal and makes no network call.
+#' The portal serves the form only while access requests are enabled there;
+#' otherwise it answers 404, so offer the link only when you know the portal
+#' has it.
+#'
+#' @param client A client from [sso_client()].
+#' @return The address, a single string.
+#' @seealso [sso_recovery_url()]
+#' @examples
+#' client <- sso_client(
+#'   issuer = "https://portal.example.org",
+#'   client_id = "my-app",
+#'   client_secret = "from-an-environment-variable",
+#'   redirect_uri = "https://app.example.org/"
+#' )
+#' sso_access_request_url(client)
+#' @export
+sso_access_request_url <- function(client) {
+  paste0(sub("/+$", "", client$issuer), "/request-access")
+}
+
 #' Finish a sign-in
 #'
 #' Runs the checks in this order, stopping at the first failure:

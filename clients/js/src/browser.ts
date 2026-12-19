@@ -10,7 +10,9 @@
  * No dependencies; only Web Crypto, `URL` and `sessionStorage`.
  */
 import {
+  buildAccessRequestUrl,
   buildPasswordChangeUrl,
+  buildPasswordRecoveryUrl,
   buildSignIn,
   buildSignOutUrl,
   checkCallback,
@@ -109,6 +111,24 @@ export function signOutUrl(opts: BrowserSignOutOptions): string {
  */
 export function passwordChangeUrl(opts: { issuer: string; clientId: string }): string {
   return buildPasswordChangeUrl(opts.issuer, opts.clientId);
+}
+
+/**
+ * The portal's "forgot my password" page: `{issuer}/admin/forgot-password`.
+ * No network call. The portal serves it only while outgoing e-mail is
+ * enabled there (404 otherwise).
+ */
+export function passwordRecoveryUrl(opts: { issuer: string }): string {
+  return buildPasswordRecoveryUrl(opts.issuer);
+}
+
+/**
+ * The portal's public "request access" form: `{issuer}/request-access`.
+ * No network call. The portal serves it only while access requests are
+ * enabled there (404 otherwise).
+ */
+export function accessRequestUrl(opts: { issuer: string }): string {
+  return buildAccessRequestUrl(opts.issuer);
 }
 
 /**

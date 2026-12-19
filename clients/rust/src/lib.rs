@@ -591,6 +591,24 @@ impl Client {
         format!("{}/admin/account/password?client_id={client_id}", config.issuer.trim_end_matches('/'))
     }
 
+    /// The address of the portal's "forgot my password" page:
+    /// `{issuer}/admin/forgot-password`.
+    ///
+    /// A fixed path, no network call. The portal serves it only while
+    /// outgoing e-mail is enabled there, and answers 404 otherwise.
+    pub fn password_recovery_url(&self) -> String {
+        format!("{}/admin/forgot-password", self.inner.config.issuer.trim_end_matches('/'))
+    }
+
+    /// The address of the portal's public "request access" form:
+    /// `{issuer}/request-access`.
+    ///
+    /// A fixed path, no network call. The portal serves it only while
+    /// access requests are enabled there, and answers 404 otherwise.
+    pub fn access_request_url(&self) -> String {
+        format!("{}/request-access", self.inner.config.issuer.trim_end_matches('/'))
+    }
+
     /// Finish a sign-in from the callback's query string (with or without
     /// the leading `?`; a full URL is accepted too) and the stored
     /// [`Pending`] values.
@@ -891,6 +909,17 @@ mod tests {
     fn sign_out_options_debug_hides_the_id_token() {
         let o = SignOutOptions::new().id_token_hint("eyJ.secret.sig");
         assert!(!format!("{o:?}").contains("eyJ.secret.sig"));
+    }
+
+    #[test]
+    fn recovery_and_access_request_urls_are_exact() {
+        let client = offline_client();
+        assert_eq!(client.password_recovery_url(), "https://portal.example.org/admin/forgot-password");
+        assert_eq!(client.access_request_url(), "https://portal.example.org/request-access");
+        let mut client = offline_client();
+        Arc::get_mut(&mut client.inner).unwrap().config.issuer = "https://portal.example.org/sub/".into();
+        assert_eq!(client.password_recovery_url(), "https://portal.example.org/sub/admin/forgot-password");
+        assert_eq!(client.access_request_url(), "https://portal.example.org/sub/request-access");
     }
 
     #[test]

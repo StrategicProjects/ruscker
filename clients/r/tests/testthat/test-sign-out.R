@@ -98,6 +98,15 @@ test_that("sso_password_url is the fixed path with the encoded client id", {
   expect_equal(sso_password_url(client), "https://portal.example.org/sub/admin/account/password?client_id=a")
 })
 
+test_that("sso_recovery_url and sso_access_request_url are fixed paths", {
+  no_network()
+  expect_equal(sso_recovery_url(fake_client()), "https://portal.example.org/admin/forgot-password")
+  expect_equal(sso_access_request_url(fake_client()), "https://portal.example.org/request-access")
+  client <- sso_client("https://portal.example.org/sub/", "a", "s", "https://app.example.org/")
+  expect_equal(sso_recovery_url(client), "https://portal.example.org/sub/admin/forgot-password")
+  expect_equal(sso_access_request_url(client), "https://portal.example.org/sub/request-access")
+})
+
 test_that("sso_start sends prompt=none only when asked", {
   no_network()
   plain <- sso_start(fake_client())$url

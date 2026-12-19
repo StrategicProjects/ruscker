@@ -16,7 +16,9 @@
 import { timingSafeEqual } from "node:crypto";
 import { createRemoteJWKSet, errors as joseErrors, jwtVerify } from "jose";
 import {
+  buildAccessRequestUrl,
   buildPasswordChangeUrl,
+  buildPasswordRecoveryUrl,
   buildSignIn,
   buildSignOutUrl,
   checkCallback,
@@ -148,6 +150,24 @@ export class SignInClient {
    */
   passwordChangeUrl(): string {
     return buildPasswordChangeUrl(this.config.issuer, this.config.clientId);
+  }
+
+  /**
+   * The portal's "forgot my password" page:
+   * `{issuer}/admin/forgot-password`. No network call. The portal serves
+   * it only while outgoing e-mail is enabled there (404 otherwise).
+   */
+  passwordRecoveryUrl(): string {
+    return buildPasswordRecoveryUrl(this.config.issuer);
+  }
+
+  /**
+   * The portal's public "request access" form: `{issuer}/request-access`.
+   * No network call. The portal serves it only while access requests are
+   * enabled there (404 otherwise).
+   */
+  accessRequestUrl(): string {
+    return buildAccessRequestUrl(this.config.issuer);
   }
 
   /**

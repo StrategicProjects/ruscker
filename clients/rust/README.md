@@ -132,6 +132,13 @@ async fn sign_out(State(app): State<App>, jar: PrivateCookieJar) -> impl IntoRes
 let link = app.sso.password_change_url();
 ```
 
+Two more links, both fixed paths with no network call (since 0.3.0):
+`client.password_recovery_url()` returns `{issuer}/admin/forgot-password` and `client.access_request_url()` returns
+`{issuer}/request-access`. The portal serves the first only while outgoing
+e-mail is enabled there and the second only while access requests are
+enabled; otherwise it answers 404, so show each link only when you know
+your portal has the page.
+
 To notice that the portal session ended without showing a page, start a
 sign-in with `prompt=none` when the application's own session expires;
 the portal answers `login_required` instead of its sign-in page:
@@ -151,6 +158,8 @@ let (url, pending) = app.sso.start_sign_in_with(&SignInOptions::new().prompt("no
 | `client.start_sign_in_with(&SignInOptions::new().prompt("none"))` | the same, with `prompt=none` (the only value the portal gives a meaning to) |
 | `client.sign_out_url(&SignOutOptions)` | `Result<Url, Error>` — the discovery document's `end_session_endpoint` with `client_id`, then `id_token_hint`, `post_logout_redirect_uri`, `state` (each only when set; `state` at most 512 characters). No network; `Error::Discovery` when the portal announces no such endpoint |
 | `client.password_change_url()` | `String` — `{issuer}/admin/account/password?client_id=…`; no network |
+| `client.password_recovery_url()` | `String` — `{issuer}/admin/forgot-password`; no network. Served by the portal only while outgoing e-mail is enabled |
+| `client.access_request_url()` | `String` — `{issuer}/request-access`; no network. Served by the portal only while access requests are enabled |
 | `client.finish_sign_in(query, &pending).await` | `Result<Identity, Error>`; accepts the query with or without `?`, or the full callback URL |
 | `exchange_code`, `verify_id_token` | the two network steps of `finish_sign_in`, for tests and special cases |
 

@@ -274,6 +274,24 @@ class RusckerSSO:
             + urlencode({"client_id": self.client_id})
         )
 
+    def password_recovery_url(self) -> str:
+        """The address of the portal's "forgot my password" page.
+
+        ``{issuer}/admin/forgot-password``: a fixed path, no network call.
+        The portal serves it only while outgoing e-mail is enabled there,
+        and answers 404 otherwise.
+        """
+        return self.issuer.rstrip("/") + "/admin/forgot-password"
+
+    def access_request_url(self) -> str:
+        """The address of the portal's public "request access" form.
+
+        ``{issuer}/request-access``: a fixed path, no network call. The
+        portal serves it only while access requests are enabled there, and
+        answers 404 otherwise.
+        """
+        return self.issuer.rstrip("/") + "/request-access"
+
     # ---- finishing --------------------------------------------------------
 
     def finish_sign_in(

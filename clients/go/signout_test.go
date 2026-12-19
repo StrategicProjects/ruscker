@@ -151,6 +151,23 @@ func TestPasswordChangeURL(t *testing.T) {
 	}
 }
 
+func TestRecoveryAndAccessRequestURLs(t *testing.T) {
+	c := testClient(nil)
+	if got, want := c.PasswordRecoveryURL(), "https://portal.example.org/admin/forgot-password"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	if got, want := c.AccessRequestURL(), "https://portal.example.org/request-access"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	sub := newClient(Config{Issuer: "https://portal.example.org/sub", ClientID: "a", ClientSecret: "s", RedirectURI: "r"}, oauthEndpointForTest(), nil, http.DefaultClient)
+	if got, want := sub.PasswordRecoveryURL(), "https://portal.example.org/sub/admin/forgot-password"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	if got, want := sub.AccessRequestURL(), "https://portal.example.org/sub/request-access"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
 func TestPromptOnlyWhenAsked(t *testing.T) {
 	c := testClient(nil)
 	plain, _, err := c.StartSignIn()

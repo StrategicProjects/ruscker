@@ -1,0 +1,566 @@
+//! Self-service password recovery (`/admin/forgot-password`,
+//! `/admin/reset-password`) and welcome e-mail helper.
+
+use askama::Template;
+use axum::{
+    extract::{Form, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::get,
+    Router,
+};
+use chrono::Duration;
+use serde::Deserialize;
+
+use crate::auth::Role;
+use crate::db;
+use crate::i18n::{Locale, Locales};
+use crate::mailer::{portal_link, MailMessage};
+use crate::theme::Theme;
+use crate::AppState;
+
+const RESET_TOKEN_TTL_MINS: i64 = 30;
+const RESET_COOLDOWN_MINS: i64 = 3;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/admin/forgot-password", get(forgot_form).post(forgot_submit))
+        .route("/admin/reset-password", get(reset_form).post(reset_submit))
+}
+
+#[derive(Template)]
+#[template(path = "admin/forgot_password.html")]
+struct ForgotPasswordPage<'a> {
+    locale: Locale,
+    theme: Theme,
+    locales: &'a Locales,
+    locales_all: &'static [Locale],
+    base: std::sync::Arc<str>,
+    brand_title: String,
+    brand_logo: Option<String>,
+    theme_style: String,
+    layout: &'static str,
+    side_image: Option<String>,
+    sent: bool,
+    error: &'static str,
+}
+
+impl ForgotPasswordPage<'_> {
+    fn t(&self, key: &str) -> String {
+        self.locales.t(self.locale, key, None)
+    }
+}
+
+#[derive(Template)]
+#[template(path = "admin/reset_password.html")]
+struct ResetPasswordPage<'a> {
+    locale: Locale,
+    theme: Theme,
+    locales: &'a Locales,
+    locales_all: &'static [Locale],
+    base: std::sync::Arc<str>,
+    brand_title: String,
+    brand_logo: Option<String>,
+    theme_style: String,
+    layout: &'static str,
+    side_image: Option<String>,
+    token: String,
+    valid: bool,
+    done: bool,
+    error: &'static str,
+}
+
+impl ResetPasswordPage<'_> {
+    fn t(&self, key: &str) -> String {
+        self.locales.t(self.locale, key, None)
+    }
+}
+
+fn no_store_html(html: String) -> Response {
+    let mut resp = Html(html).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    resp.headers_mut().insert(
+        header::REFERRER_POLICY,
+        header::HeaderValue::from_static("no-referrer"),
+    );
+    resp
+}
+
+async fn smtp_ready(state: &AppState) -> bool {
+    let Some(db) = state.db.as_ref() else {
+        return false;
+    };
+    crate::mailer::is_enabled(db).await
+}
+
+async fn forgot_form(
+    State(state): State<AppState>,
+    loc: Locale,
+    theme: Theme,
+) -> Response {
+    if !smtp_ready(&state).await {
+        return (StatusCode::NOT_FOUND, "not enabled").into_response();
+    }
+    let brand = super::landing::portal_brand(&state, loc).await;
+    let page = ForgotPasswordPage {
+        locale: loc,
+        theme,
+        locales: &state.locales,
+        locales_all: &Locale::ALL,
+        base: state.base_path.clone(),
+        brand_title: brand.title,
+        brand_logo: brand.logo_src,
+        theme_style: brand.theme_style,
+        layout: brand.login_layout,
+        side_image: brand.login_image_src,
+        sent: false,
+        error: "",
+    };
+    match page.render() {
+        Ok(s) => Html(s).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "render").into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgotForm {
+    #[serde(default)]
+    identifier: String,
+}
+
+async fn forgot_submit(
+    State(state): State<AppState>,
+    loc: Locale,
+    theme: Theme,
+    headers: HeaderMap,
+    peer: crate::routes::proxy::MaybePeer,
+    Form(form): Form<ForgotForm>,
+) -> Response {
+    let Some(db) = state.db.as_ref() else {
+        return (StatusCode::NOT_FOUND, "not enabled").into_response();
+    };
+    if !crate::mailer::is_enabled(db).await {
+        return (StatusCode::NOT_FOUND, "not enabled").into_response();
+    }
+
+    let client = crate::activity::ClientInfo::from_request(&state, &headers, peer.0.as_ref());
+    let address = crate::activity::address_bucket(client.ip.as_deref());
+    let identifier = form.identifier.trim();
+
+    if identifier.is_empty() {
+        let brand = super::landing::portal_brand(&state, loc).await;
+        let page = ForgotPasswordPage {
+            locale: loc,
+            theme,
+            locales: &state.locales,
+            locales_all: &Locale::ALL,
+            base: state.base_path.clone(),
+            brand_title: brand.title,
+            brand_logo: brand.logo_src,
+            theme_style: brand.theme_style,
+            layout: brand.login_layout,
+            side_image: brand.login_image_src,
+            sent: false,
+            error: "empty",
+        };
+        return match page.render() {
+            Ok(s) => (StatusCode::BAD_REQUEST, Html(s)).into_response(),
+            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "render").into_response(),
+        };
+    }
+
+    // Reuse the sign-in rate limiter keyed on recovery to throttle brute-force.
+    let throttle_key = format!("__forgot__:{identifier}");
+    if let Err(wait) = state.login_limiter.begin(&throttle_key, &address) {
+        let brand = super::landing::portal_brand(&state, loc).await;
+        let page = ForgotPasswordPage {
+            locale: loc,
+            theme,
+            locales: &state.locales,
+            locales_all: &Locale::ALL,
+            base: state.base_path.clone(),
+            brand_title: brand.title,
+            brand_logo: brand.logo_src,
+            theme_style: brand.theme_style,
+            layout: brand.login_layout,
+            side_image: brand.login_image_src,
+            sent: false,
+            error: "too-many",
+        };
+        let mut resp = match page.render() {
+            Ok(s) => (StatusCode::TOO_MANY_REQUESTS, Html(s)).into_response(),
+            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "render").into_response(),
+        };
+        let secs = wait.as_secs().max(1);
+        if let Ok(v) = secs.to_string().parse() {
+            resp.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        return resp;
+    }
+
+    // Resolve target user: by username first; if the input looks like an
+    // e-mail, only match when there is a UNIQUE account with that e-mail.
+    let target_user = resolve_unique_recovery_user(db, identifier).await;
+    if let Some(user) = target_user {
+        if user.email.as_deref().is_some_and(|e| !e.trim().is_empty()) {
+            let recent = db::password_resets::has_recent_token(
+                db,
+                &user.id,
+                Duration::minutes(RESET_COOLDOWN_MINS),
+            )
+            .await
+            .unwrap_or(true);
+            if !recent {
+                if let Ok(raw_token) = db::password_resets::issue(
+                    db,
+                    &user.id,
+                    db::password_resets::TokenPurpose::Reset,
+                    Duration::minutes(RESET_TOKEN_TTL_MINS),
+                )
+                .await
+                {
+                    // The recipient is the address the LINK is bound to, read
+                    // back through the link — not the one from the lookup
+                    // above, which may be a moment older. No match, no mail.
+                    let bound_to = db::password_resets::find_valid_by_token(db, &raw_token)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|info| info.email)
+                        .filter(|e| !e.trim().is_empty());
+                    let Some(email) = bound_to.as_deref() else {
+                        return forgot_sent_page(&state, loc, theme).await;
+                    };
+                    let cfg = crate::mailer::load_config(db, &state.master_key)
+                        .await
+                        .unwrap_or_default();
+                    let link = portal_link(
+                        &cfg.public_url,
+                        &state.base_path,
+                        &format!("/admin/reset-password?token={raw_token}"),
+                    );
+                    let subject = state.locales.t(loc, "mail-reset-subject", None);
+                    let mut args = fluent_bundle::FluentArgs::new();
+                    args.set("username", user.username.clone());
+                    args.set("link", link);
+                    args.set("minutes", RESET_TOKEN_TTL_MINS);
+                    let body = state.locales.t(loc, "mail-reset-body", Some(&args));
+                    state.mailer.send(MailMessage {
+                        to: email.to_string(),
+                        subject,
+                        body,
+                    });
+                }
+            }
+        }
+    }
+
+    forgot_sent_page(&state, loc, theme).await
+}
+
+/// The one answer of a recovery request, whatever happened behind it.
+async fn forgot_sent_page(state: &AppState, loc: Locale, theme: Theme) -> Response {
+    let brand = super::landing::portal_brand(state, loc).await;
+    let page = ForgotPasswordPage {
+        locale: loc,
+        theme,
+        locales: &state.locales,
+        locales_all: &Locale::ALL,
+        base: state.base_path.clone(),
+        brand_title: brand.title,
+        brand_logo: brand.logo_src,
+        theme_style: brand.theme_style,
+        layout: brand.login_layout,
+        side_image: brand.login_image_src,
+        sent: true,
+        error: "",
+    };
+    match page.render() {
+        Ok(s) => Html(s).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "render").into_response(),
+    }
+}
+
+/// Resolve a user for self-service password recovery.
+///
+/// `identifier` is a username or an e-mail address. Either way the account is
+/// returned only when its e-mail belongs to no other account.
+pub(crate) async fn resolve_unique_recovery_user(
+    db: &db::ConfigDb,
+    identifier: &str,
+) -> Option<db::users::UserRow> {
+    let trimmed = identifier.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let user = match db::users::fetch(db, trimmed).await {
+        Ok(Some(u)) => u,
+        _ => {
+            let email = db::users::normalize_email(trimmed)?;
+            db::users::find_by_email(db, &email, None).await.ok()??
+        }
+    };
+    // Whichever way the account was found, the link goes to its mailbox —
+    // so that mailbox must belong to this account ALONE. With an address
+    // shared by several accounts (legacy duplicates), whoever reads it could
+    // take over any of them: those are reset by an administrator.
+    let email = user.email.as_deref().and_then(db::users::normalize_email)?;
+    match db::users::find_by_email(db, &email, Some(&user.username)).await {
+        Ok(None) => Some(user),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ResetQuery {
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    done: Option<String>,
+}
+
+async fn reset_form(
+    State(state): State<AppState>,
+    loc: Locale,
+    theme: Theme,
+    Query(q): Query<ResetQuery>,
+) -> Response {
+    let brand = super::landing::portal_brand(&state, loc).await;
+    if q.done.as_deref() == Some("1") {
+        let page = ResetPasswordPage {
+            locale: loc,
+            theme,
+            locales: &state.locales,
+            locales_all: &Locale::ALL,
+            base: state.base_path.clone(),
+            brand_title: brand.title,
+            brand_logo: brand.logo_src,
+            theme_style: brand.theme_style,
+            layout: brand.login_layout,
+            side_image: brand.login_image_src,
+            token: String::new(),
+            valid: false,
+            done: true,
+            error: "",
+        };
+        return match page.render() {
+            Ok(s) => no_store_html(s),
+            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "render").into_response(),
+        };
+    }
+
+    let valid = match (state.db.as_ref(), q.token.trim()) {
+        (Some(db), tok) if !tok.is_empty() => db::password_resets::find_valid_by_token(db, tok)
+            .await
+            .ok()
+            .flatten()
+            .is_some(),
+        _ => false,
+    };
+
+    let page = ResetPasswordPage {
+        locale: loc,
+        theme,
+        locales: &state.locales,
+        locales_all: &Locale::ALL,
+        base: state.base_path.clone(),
+        brand_title: brand.title,
+        brand_logo: brand.logo_src,
+        theme_style: brand.theme_style,
+        layout: brand.login_layout,
+        side_image: brand.login_image_src,
+        token: q.token,
+        valid,
+        done: false,
+        error: "",
+    };
+    match page.render() {
+        Ok(s) => no_store_html(s),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "render").into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ResetForm {
+    token: String,
+    password: String,
+    confirm: String,
+}
+
+async fn reset_submit(
+    State(state): State<AppState>,
+    loc: Locale,
+    theme: Theme,
+    Form(form): Form<ResetForm>,
+) -> Response {
+    let Some(db) = state.db.as_ref() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
+    };
+    let render_err = |error: &'static str, valid: bool| {
+        let state = state.clone();
+        let token = form.token.clone();
+        async move {
+            let brand = super::landing::portal_brand(&state, loc).await;
+            let page = ResetPasswordPage {
+                locale: loc,
+                theme,
+                locales: &state.locales,
+                locales_all: &Locale::ALL,
+                base: state.base_path.clone(),
+                brand_title: brand.title,
+                brand_logo: brand.logo_src,
+                theme_style: brand.theme_style,
+                layout: brand.login_layout,
+                side_image: brand.login_image_src,
+                token,
+                valid,
+                done: false,
+                error,
+            };
+            match page.render() {
+                Ok(s) => no_store_html(s),
+                Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "render").into_response(),
+            }
+        }
+    };
+
+    if form.password != form.confirm {
+        return render_err("mismatch", true).await;
+    }
+    if !crate::auth::password_meets_policy(&form.password) {
+        return render_err("weak", true).await;
+    }
+
+    // Look the link up BEFORE hashing: argon2 is expensive on purpose, and
+    // this route is open to anyone — a made-up token must not buy a hash.
+    let info = match db::password_resets::find_valid_by_token(db, form.token.trim()).await {
+        Ok(Some(info)) => info,
+        Ok(None) => return render_err("invalid", false).await,
+        Err(e) => {
+            tracing::error!(error = ?e, "look up reset token failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+        }
+    };
+    // The same password again is not a change — and it would clear a
+    // mandatory rotation while keeping the password that went out by e-mail.
+    {
+        let (candidate, current) = (form.password.clone(), info.current_hash);
+        let same = tokio::task::spawn_blocking(move || db::users::verify_password(&candidate, &current))
+            .await
+            .unwrap_or(false);
+        if same {
+            return render_err("same", true).await;
+        }
+    }
+
+    let pw = form.password.clone();
+    let hash = match tokio::task::spawn_blocking(move || db::users::hash_password(&pw)).await {
+        Ok(Ok(h)) => h,
+        _ => return (StatusCode::INTERNAL_SERVER_ERROR, "hash error").into_response(),
+    };
+
+    let consumed = match db::password_resets::consume_and_set_password(
+        db,
+        form.token.trim(),
+        &hash,
+    )
+    .await
+    {
+        Ok(Some(c)) => c,
+        Ok(None) => return render_err("invalid", false).await,
+        Err(e) => {
+            tracing::error!(error = ?e, "consume reset token failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+        }
+    };
+
+    crate::auth::end_obsolete_sessions(&state, &consumed.username, &consumed.user_id).await;
+    state.invalidate_identity_cache();
+    super::admin::forget_known_sign_ins(&state, &consumed.username).await;
+
+    if let Some(email) = consumed.email.as_deref().filter(|e| !e.trim().is_empty()) {
+        if crate::mailer::is_enabled(db).await {
+            let subject = state.locales.t(loc, "mail-password-changed-subject", None);
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("username", consumed.username.clone());
+            let body = state.locales.t(loc, "mail-password-changed-body", Some(&args));
+            state.mailer.send(MailMessage {
+                to: email.to_string(),
+                subject,
+                body,
+            });
+        }
+    }
+
+    Redirect::to("/admin/reset-password?done=1").into_response()
+}
+
+/// Send the welcome e-mail when an account is created via `/admin/users` (or
+/// when an access request is approved), including username, initial password,
+/// accessible app links, and the optional notice configured in `/admin/system`.
+pub(crate) async fn send_welcome_email(
+    state: &AppState,
+    loc: Locale,
+    username: &str,
+    initial_password: &str,
+    role: Role,
+    groups: &[String],
+    to_email: &str,
+) {
+    let Some(db) = state.db.as_ref() else { return };
+    let Ok(cfg) = crate::mailer::load_config(db, &state.master_key).await else {
+        return;
+    };
+    if !cfg.enabled || cfg.host.trim().is_empty() || cfg.from.trim().is_empty() {
+        return;
+    }
+
+    let specs = crate::catalog::effective_specs_cached(state).await;
+    let is_admin = role == Role::Admin;
+    let mut app_lines = Vec::new();
+    for spec in specs.iter() {
+        if !spec.access_allows(is_admin, Some(username), groups) {
+            continue;
+        }
+        let card = crate::view_model::CardCtx::from_spec(spec, &state.base_path);
+        let url = if card.href.starts_with('/') {
+            let route = card
+                .href
+                .strip_prefix(state.base_path.as_ref())
+                .unwrap_or(&card.href);
+            portal_link(&cfg.public_url, &state.base_path, route)
+        } else {
+            card.href
+        };
+        app_lines.push(format!("- {}: {url}", card.display_name));
+    }
+
+    let apps_block = if app_lines.is_empty() {
+        state.locales.t(loc, "mail-welcome-no-apps", None)
+    } else {
+        app_lines.join("\n")
+    };
+    let portal_url = portal_link(&cfg.public_url, &state.base_path, "/admin/login");
+
+    let mut args = fluent_bundle::FluentArgs::new();
+    args.set("portal_url", portal_url);
+    args.set("username", username.to_string());
+    args.set("password", initial_password.to_string());
+    args.set("apps", apps_block);
+
+    let subject = state.locales.t(loc, "mail-welcome-subject", None);
+    let mut body = state.locales.t(loc, "mail-welcome-body", Some(&args));
+    if !cfg.welcome_notice.trim().is_empty() {
+        body.push_str("\n\n");
+        body.push_str(cfg.welcome_notice.trim());
+    }
+
+    state.mailer.send(MailMessage {
+        to: to_email.to_string(),
+        subject,
+        body,
+    });
+}

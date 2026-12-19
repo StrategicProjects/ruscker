@@ -1,5 +1,6 @@
 //! HTTP route handlers, one module per resource family.
 
+pub mod access_requests;
 pub mod admin;
 pub mod assets;
 pub mod health;
@@ -8,6 +9,7 @@ pub mod metrics;
 pub mod oidc;
 pub mod prefs;
 pub mod proxy;
+pub mod recovery;
 pub mod rewrite;
 
 /// Reduce a `Referer` header to a safe **same-origin path** for

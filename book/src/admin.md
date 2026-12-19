@@ -49,7 +49,44 @@ for what to do when someone is stuck, and
 Appearance → **Sign-in page** picks one of three layouts: **Card** (the
 form in a centred card), **Split** (the form beside a panel with the
 portal's brand and an optional image from the Media library; the panel
-is hidden on narrow screens) and **Minimal** (the form alone).
+is hidden on narrow screens) and **Minimal** (the form alone). Password
+fields on the sign-in and password-reset screens include a visibility
+toggle button.
+
+### Outbound e-mail (SMTP) and access requests
+
+Under **System** (`/admin/system`, Admin-only), you can configure outbound
+SMTP (host, port, TLS mode, sender, username, password encrypted with
+`RUSCKER_MASTER_KEY`, public portal URL, and an optional welcome notice
+appended to new-user e-mails) and send a test e-mail. You can also enable
+the public `/request-access` form; pending requests are reviewed under
+**Requests** (`/admin/access-requests`) globally by Admins or within
+group scope by Editors.
+
+Notes on the SMTP settings:
+
+- **Nothing is read from the environment or the YAML**: every value is typed
+  in this form and stored in the database; changes apply to the next message,
+  without a restart. The password is stored encrypted and never shown again.
+- **Public portal URL is required** to enable e-mail: the links inside the
+  messages are built from it, never from the request's `Host` header.
+- **STARTTLS** refuses to continue if the server does not offer TLS.
+  **Unencrypted** never sends a username/password to another machine.
+- **Accept an invalid server certificate** is off by default. Turn it on only
+  for a relay inside your own network whose certificate cannot be verified
+  (expired, or issued for another name): the connection stays encrypted, but
+  the server is no longer authenticated, so someone on the network path could
+  read the SMTP password and the messages.
+- **Send test e-mail** reports that the server *accepted* the message. A relay
+  can accept a message that is later held back, so check that it arrives. The
+  reason of a failed test is in the **Logs** tab.
+- The sender must be an address the relay is allowed to send for (SPF/DMARC of
+  its domain); the same address is used in the envelope and in `From`.
+- Approving a new-account request generates the first password and shows it
+  **once** to the reviewer, on the page that answers the approval; it is also
+  e-mailed when e-mail is working and the request has an address. The account
+  must choose a new password at its first sign-in. The request's e-mail
+  address must be valid and not in use by another account.
 
 The top-right account cluster has the same **language** (pt-BR / en-US /
 es-ES / fr-FR) and **theme** (light / dark / auto) pickers as the public

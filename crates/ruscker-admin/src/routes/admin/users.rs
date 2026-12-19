@@ -731,6 +731,7 @@ pub struct CreateForm {
 async fn create(
     scope: EditorScope,
     State(state): State<AppState>,
+    loc: Locale,
     Form(form): Form<CreateForm>,
 ) -> Response {
     let Some(pool) = state.db.as_ref() else {
@@ -780,7 +781,21 @@ async fn create(
     )
     .await
     {
-        Ok(()) => redirect_flash("created"),
+        Ok(()) => {
+            if let Some(to_email) = email.as_deref() {
+                crate::routes::recovery::send_welcome_email(
+                    &state,
+                    loc,
+                    &username,
+                    &form.password,
+                    role,
+                    &groups,
+                    to_email,
+                )
+                .await;
+            }
+            redirect_flash("created")
+        }
         Err(e) => {
             tracing::warn!(error = ?e, %username, "create user failed");
             redirect_flash("exists")

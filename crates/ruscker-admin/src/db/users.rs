@@ -85,6 +85,10 @@ pub fn is_valid_email(raw: &str) -> bool {
     if email.is_empty()
         || email.len() > 254
         || email.chars().any(|c| c.is_whitespace() || c.is_control())
+        // A bare address only. These belong to the mailbox grammar
+        // (`Name <a@b>`, lists, comments, quoting): a mail library reads
+        // them as something other than the text stored here.
+        || email.chars().any(|c| "<>\"(),;:[]\\".contains(c))
     {
         return false;
     }

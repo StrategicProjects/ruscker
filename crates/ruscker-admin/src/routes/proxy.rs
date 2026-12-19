@@ -3360,6 +3360,7 @@ mod tests {
             catalog_cache: StdArc::new(tokio::sync::RwLock::new(None)),
             access_counter: StdArc::new(crate::access_counter::AccessCounter::default()),
             alerts: crate::alerts::AlertSink::default(),
+            mailer: crate::mailer::MailSink::default(),
             activity: crate::activity::ActivitySink::default(),
         }
     }

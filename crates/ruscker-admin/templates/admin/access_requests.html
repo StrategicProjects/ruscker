@@ -1,0 +1,115 @@
+{% extends "admin/_layout.html" %}
+
+{% block title %}{{ self.t("admin-req-title") }} · Ruscker{% endblock %}
+
+{% block content %}
+<div class="flex items-end justify-between mb-3">
+  <div>
+    <h1 class="text-xl font-medium tracking-tight">{{ self.t("admin-req-title") }}</h1>
+    <p class="text-xs text-[color:var(--text-muted)] mt-1">{{ self.t("admin-req-subtitle") }}</p>
+  </div>
+</div>
+
+{% if flash == "scope-groups" || flash == "exists" || flash == "email-exists" || flash == "stale" %}
+  <div class="admin-login-error mb-3" role="alert">
+    <i class="ti ti-alert-circle" aria-hidden="true"></i>
+    {% if flash == "scope-groups" %}{{ self.t("admin-req-flash-scope-groups") }}
+    {% else if flash == "exists" %}{{ self.t("admin-req-flash-exists") }}
+    {% else if flash == "email-exists" %}{{ self.t("admin-req-flash-email-exists") }}
+    {% else %}{{ self.t("admin-req-flash-stale") }}{% endif %}
+  </div>
+{% else if flash != "" %}
+  <div class="admin-flash-ok mb-3" role="status">
+    <i class="ti ti-check" aria-hidden="true"></i>
+    {% if flash == "approved" %}{{ self.t("admin-req-flash-approved") }}
+    {% else %}{{ self.t("admin-req-flash-rejected") }}{% endif %}
+  </div>
+{% endif %}
+
+{% if let Some(acct) = new_account %}
+  {# One-time notice: the first password of the account just created. It is
+     in this response only — reloading the page loses it. #}
+  <div class="mb-3" role="status" data-keep
+       style="background:var(--surface);border:0.5px solid var(--border);border-radius:12px;padding:14px;max-width:680px">
+    <div class="text-sm font-medium">
+      <i class="ti ti-key" aria-hidden="true"></i>
+      {{ self.t("admin-req-new-account-title") }}
+    </div>
+    <p class="text-xs text-[color:var(--text-muted)] mt-1">
+      {% if acct.mailed %}{{ self.t("admin-req-new-account-mailed") }}{% else %}{{ self.t("admin-req-new-account-not-mailed") }}{% endif %}
+    </p>
+    <div class="dash-mono text-sm mt-2" style="display:grid;grid-template-columns:auto 1fr;gap:4px 12px;user-select:all">
+      <span class="text-[color:var(--text-muted)]">{{ self.t("admin-req-new-account-username") }}</span><span>{{ acct.username }}</span>
+      <span class="text-[color:var(--text-muted)]">{{ self.t("admin-req-new-account-password") }}</span><span>{{ acct.password }}</span>
+    </div>
+  </div>
+{% endif %}
+
+{% include "admin/_kpi_band.html" %}
+
+{% if requests.is_empty() %}
+  <div class="text-sm text-[color:var(--text-muted)]" style="padding:24px;background:var(--surface);border:0.5px solid var(--border);border-radius:12px">
+    {{ self.t("admin-req-empty") }}
+  </div>
+{% else %}
+  <div class="admin-table-scroll" style="background:var(--surface);border:0.5px solid var(--border);border-radius:12px;padding:4px 12px">
+    <table class="admin-table" style="width:100%">
+      <thead>
+        <tr>
+          <th>{{ self.t("admin-req-col-user") }}</th>
+          <th>{{ self.t("admin-req-col-groups") }}</th>
+          <th>{{ self.t("admin-req-col-justification") }}</th>
+          <th>{{ self.t("admin-req-col-status") }}</th>
+          <th>{{ self.t("admin-req-col-actions") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in requests %}
+        <tr>
+          <td>
+            <div class="font-medium">{{ r.username }}</div>
+            {% if let Some(name) = r.full_name %}<div class="text-xs text-[color:var(--text-muted)]">{{ name }}</div>{% endif %}
+            {% if let Some(em) = r.email %}<div class="text-xs dash-mono text-[color:var(--text-muted)]">{{ em }}</div>{% endif %}
+            {% if let Some(st) = r.setor %}<div class="text-xs text-[color:var(--text-faint)]">{{ st }}</div>{% endif %}
+          </td>
+          <td class="dash-mono text-xs">{{ Self::format_groups(r.requested_groups) }}</td>
+          <td class="text-xs" style="max-width:280px;white-space:pre-wrap">{{ r.justification }}</td>
+          <td>
+            <span class="pill {% if r.status.as_str() == "approved" %}pill-state-active{% else %}pill-state-inactive{% endif %}">
+              {{ r.status.as_str() }}
+            </span>
+            {% if let Some(by) = r.reviewed_by %}
+              <div class="text-[11px] text-[color:var(--text-faint)] mt-1">{{ by }}</div>
+            {% endif %}
+          </td>
+          <td>
+            {% if r.status.as_str() == "pending" %}
+              <div style="display:flex;flex-direction:column;gap:6px;min-width:220px">
+                <form method="post" action="{{ base }}/admin/access-requests/{{ r.id }}/approve" style="display:flex;gap:6px;flex-wrap:wrap">
+                  <input type="text" name="groups" value="{{ Self::format_groups(r.requested_groups) }}"
+                         aria-label="{{ self.t("admin-req-col-groups") }}" style="flex:1;min-width:120px;font-size:12px">
+                  <button type="submit" class="dash-action" style="width:auto">
+                    <i class="ti ti-check" aria-hidden="true"></i>
+                    {{ self.t("admin-req-approve") }}
+                  </button>
+                </form>
+                <form method="post" action="{{ base }}/admin/access-requests/{{ r.id }}/reject" style="display:flex;gap:6px;flex-wrap:wrap">
+                  <input type="text" name="note" placeholder="{{ self.t("admin-req-reject-note-ph") }}"
+                         aria-label="{{ self.t("admin-req-reject-note-ph") }}" style="flex:1;min-width:120px;font-size:12px">
+                  <button type="submit" class="dash-action" style="width:auto">
+                    <i class="ti ti-x" aria-hidden="true"></i>
+                    {{ self.t("admin-req-reject") }}
+                  </button>
+                </form>
+              </div>
+            {% else %}
+              {% if let Some(note) = r.review_note %}<span class="text-xs text-[color:var(--text-muted)]">{{ note }}</span>{% endif %}
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endif %}
+{% endblock %}

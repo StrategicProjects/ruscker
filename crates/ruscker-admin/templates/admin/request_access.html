@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="{{ locale.code() }}"{% match theme.data_attr() %}{% when Some with (t) %} data-theme="{{ t }}"{% when None %}{% endmatch %}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0f6e56">
+<meta name="robots" content="noindex,nofollow">
+<title>{{ self.t("req-access-title") }} · {{ brand_title }}</title>
+{% include "_favicons.html" %}
+<link rel="stylesheet" href="{{ base }}/assets/styles.css?v={{ crate::APP_VERSION }}">
+<link rel="stylesheet" href="{{ base }}/assets/icons/tabler-icons.min.css?v={{ crate::APP_VERSION }}">
+{% if !theme_style.is_empty() %}<style>{{ theme_style|safe }}</style>{% endif %}
+</head>
+<body class="min-h-screen flex flex-col items-center justify-center px-4 relative admin-login-page admin-login-page--{{ layout }}">
+{% include "_perceived_speed.html" %}
+
+{% if layout == "split" %}
+<aside class="admin-login-aside" aria-hidden="true">
+  {% match side_image %}{% when Some with (src) %}<img class="admin-login-aside-img" src="{{ src }}" alt="" loading="lazy">{% when None %}{% endmatch %}
+  <div class="admin-login-aside-brand">
+    {% match brand_logo %}{% when Some with (src) %}
+      <img src="{{ src }}" alt="" style="height:64px;max-width:220px;object-fit:contain">
+    {% when None %}{% endmatch %}
+    <div class="admin-login-aside-title">{{ brand_title }}</div>
+  </div>
+</aside>
+{% endif %}
+
+<div class="absolute top-4 right-4 z-50">
+  {% include "_chrome_cluster_anon.html" %}
+</div>
+
+<form method="post" action="{{ base }}{{ action_url }}" class="admin-login-card" autocomplete="off">
+  <div class="admin-login-brand">
+    {% match brand_logo %}{% when Some with (src) %}
+      <img src="{{ src }}" alt="" style="height:48px;max-width:160px;object-fit:contain">
+    {% when None %}
+    <svg viewBox="0 0 80 80" width="48" height="48" aria-hidden="true">
+      <polygon points="14,52 40,40 66,52 40,64" fill="#0F6E56"/>
+      <polygon points="14,40 40,28 66,40 40,52" fill="#1D9E75"/>
+      <polygon points="14,28 40,16 66,28 40,40" fill="#5DCAA5"/>
+    </svg>
+    {% endmatch %}
+    <div class="brand-wordmark text-base" style="min-width:0;overflow-wrap:anywhere">{{ brand_title }}</div>
+  </div>
+
+  <h1 class="text-lg font-medium tracking-tight">{{ self.t("req-access-title") }}</h1>
+  <p class="text-xs text-[color:var(--text-muted)]">
+    {% if authenticated %}{{ self.t("req-access-help-auth") }}{% else %}{{ self.t("req-access-help") }}{% endif %}
+  </p>
+
+  {% if submitted %}
+    <div class="admin-flash-ok" role="status">
+      <i class="ti ti-check" aria-hidden="true"></i>
+      {{ self.t("req-access-submitted") }}
+    </div>
+  {% endif %}
+
+  {% if error == "too-many" %}
+    <div class="admin-login-error" role="alert"><i class="ti ti-clock" aria-hidden="true"></i>{{ self.t("admin-login-error-throttled") }}</div>
+  {% else if error == "bad-username" %}
+    <div class="admin-login-error" role="alert"><i class="ti ti-alert-circle" aria-hidden="true"></i>{{ self.t("req-access-err-username") }}</div>
+  {% else if error == "bad-email" %}
+    <div class="admin-login-error" role="alert"><i class="ti ti-alert-circle" aria-hidden="true"></i>{{ self.t("req-access-err-email") }}</div>
+  {% else if error == "bad-groups" %}
+    <div class="admin-login-error" role="alert"><i class="ti ti-alert-circle" aria-hidden="true"></i>{{ self.t("req-access-err-groups") }}</div>
+  {% else if error == "bad-justification" %}
+    <div class="admin-login-error" role="alert"><i class="ti ti-alert-circle" aria-hidden="true"></i>{{ self.t("req-access-err-justification") }}</div>
+  {% endif %}
+
+  {% if !submitted %}
+    {% if !authenticated %}
+      <label class="admin-login-field">
+        <span class="admin-login-label">{{ self.t("req-access-username") }}</span>
+        <input type="text" name="username" required autofocus autocapitalize="none" placeholder="nome.usuario">
+      </label>
+      <label class="admin-login-field">
+        <span class="admin-login-label">{{ self.t("req-access-fullname") }}</span>
+        <input type="text" name="full_name" placeholder="{{ self.t("req-access-fullname-ph") }}">
+      </label>
+      <label class="admin-login-field">
+        <span class="admin-login-label">{{ self.t("req-access-email") }}</span>
+        <input type="email" name="email" required autocapitalize="none" placeholder="voce@exemplo.org">
+      </label>
+      <label class="admin-login-field">
+        <span class="admin-login-label">{{ self.t("req-access-setor") }}</span>
+        <input type="text" name="setor" placeholder="{{ self.t("req-access-setor-ph") }}">
+      </label>
+    {% else %}
+      <div class="text-xs text-[color:var(--text-muted)]">{{ current_username }}</div>
+    {% endif %}
+
+    <label class="admin-login-field">
+      <span class="admin-login-label">{{ self.t("req-access-groups") }}</span>
+      <input type="text" name="groups" {% if authenticated %}required{% endif %} placeholder="{{ self.t("req-access-groups-ph") }}">
+    </label>
+
+    <label class="admin-login-field">
+      <span class="admin-login-label">{{ self.t("req-access-justification") }}</span>
+      <textarea name="justification" rows="3" required placeholder="{{ self.t("req-access-justification-ph") }}"></textarea>
+    </label>
+
+    <button type="submit" class="admin-login-btn admin-login-btn--primary">
+      <i class="ti ti-send" aria-hidden="true"></i>
+      {{ self.t("req-access-submit") }}
+    </button>
+  {% endif %}
+
+  <div class="admin-login-footer admin-login-footer--end">
+    {% if authenticated %}
+      <a href="{{ base }}/">{{ self.t("admin-login-back-portal") }}</a>
+    {% else %}
+      <a href="{{ base }}/admin/login">{{ self.t("forgot-back-login") }}</a>
+    {% endif %}
+  </div>
+</form>
+
+</body>
+</html>

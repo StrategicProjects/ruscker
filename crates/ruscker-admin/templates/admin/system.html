@@ -12,16 +12,24 @@
   </div>
 </div>
 
-{% if flash == "alerts-bad-url" || flash == "alerts-no-url" %}
+{% if flash == "alerts-bad-url" || flash == "alerts-no-url" || flash == "smtp-bad-url" || flash == "smtp-bad-port" || flash == "smtp-bad-from" || flash == "smtp-no-key" || flash == "smtp-test-fail" || flash == "smtp-disabled" %}
   <div class="admin-login-error mb-3" role="alert" style="max-width:680px">
     <i class="ti ti-alert-circle" aria-hidden="true"></i>
     {% if flash == "alerts-bad-url" %}{{ self.t("admin-system-alerts-flash-bad-url") }}
-    {% else %}{{ self.t("admin-system-alerts-flash-no-url") }}{% endif %}
+    {% else if flash == "alerts-no-url" %}{{ self.t("admin-system-alerts-flash-no-url") }}
+    {% else if flash == "smtp-bad-url" %}{{ self.t("admin-system-smtp-flash-bad-url") }}
+    {% else if flash == "smtp-bad-port" %}{{ self.t("admin-system-smtp-flash-bad-port") }}
+    {% else if flash == "smtp-bad-from" %}{{ self.t("admin-system-smtp-flash-bad-from") }}
+    {% else if flash == "smtp-no-key" %}{{ self.t("admin-system-smtp-flash-no-key") }}
+    {% else if flash == "smtp-disabled" %}{{ self.t("admin-system-smtp-flash-disabled") }}
+    {% else %}{{ self.t("admin-system-smtp-flash-test-fail") }}{% endif %}
   </div>
 {% else if flash != "" %}
   <div class="admin-flash-ok mb-3" role="status" style="max-width:680px">
     <i class="ti ti-check" aria-hidden="true"></i>
     {% if flash == "alerts-test" %}{{ self.t("admin-system-alerts-flash-test") }}
+    {% else if flash == "smtp-saved" %}{{ self.t("admin-system-smtp-flash-saved") }}
+    {% else if flash == "smtp-test-ok" %}{{ self.t("admin-system-smtp-flash-test-ok") }}
     {% else %}{{ self.t("admin-system-alerts-flash-saved") }}{% endif %}
   </div>
 {% endif %}
@@ -70,6 +78,106 @@
     <button type="submit" class="dash-action" style="width:auto">
       <i class="ti ti-send" aria-hidden="true"></i>
       {{ self.t("admin-system-alerts-test") }}
+    </button>
+  </form>
+</div>
+
+{# SMTP & Self-service access settings: configured via UI; password encrypted
+   at rest with RUSCKER_MASTER_KEY. #}
+<div style="margin-top:18px;background:var(--surface);border:0.5px solid var(--border);border-radius:12px;padding:16px;max-width:680px">
+  <div class="text-sm font-medium">{{ self.t("admin-system-smtp-title") }}</div>
+  <p class="text-xs text-[color:var(--text-muted)] mt-1 mb-3">{{ self.t("admin-system-smtp-hint") }}</p>
+  {% if !master_key_configured %}
+    <div class="admin-login-error mb-3" role="note">
+      <i class="ti ti-key" aria-hidden="true"></i>
+      {{ self.t("admin-system-smtp-no-master-key") }}
+    </div>
+  {% endif %}
+  <form method="post" action="{{ base }}/admin/system/smtp" style="display:flex;flex-direction:column;gap:10px">
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+      <input type="checkbox" name="smtp_enabled" value="1"{% if smtp_enabled %} checked{% endif %}>
+      <span>{{ self.t("admin-system-smtp-enabled") }}</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+      <input type="checkbox" name="access_requests_enabled" value="1"{% if access_requests_enabled %} checked{% endif %}>
+      <span>{{ self.t("admin-system-access-requests-enabled") }}</span>
+    </label>
+
+    <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px">
+      <label class="admin-login-field">
+        <span class="admin-login-label">{{ self.t("admin-system-smtp-host") }}</span>
+        <input type="text" name="smtp_host" value="{{ smtp_host }}" autocapitalize="none" placeholder="smtp.example.org">
+      </label>
+      <label class="admin-login-field">
+        <span class="admin-login-label">{{ self.t("admin-system-smtp-port") }}</span>
+        <input type="number" name="smtp_port" value="{{ smtp_port }}" min="1" max="65535">
+      </label>
+      <label class="admin-login-field">
+        <span class="admin-login-label">{{ self.t("admin-system-smtp-tls") }}</span>
+        <select name="smtp_tls">
+          <option value="starttls"{% if smtp_tls == "starttls" %} selected{% endif %}>STARTTLS</option>
+          <option value="tls"{% if smtp_tls == "tls" %} selected{% endif %}>TLS / SSL</option>
+          <option value="none"{% if smtp_tls == "none" %} selected{% endif %}>{{ self.t("admin-system-smtp-tls-none") }}</option>
+        </select>
+      </label>
+    </div>
+
+    <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--text-muted);cursor:pointer">
+      <input type="checkbox" name="smtp_accept_invalid_certs" value="1"{% if smtp_accept_invalid_certs %} checked{% endif %}>
+      <span>{{ self.t("admin-system-smtp-accept-invalid-certs") }}</span>
+    </label>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <label class="admin-login-field">
+        <span class="admin-login-label">{{ self.t("admin-system-smtp-from") }}</span>
+        <input type="text" name="smtp_from" value="{{ smtp_from }}" autocapitalize="none" placeholder="no-reply@example.org">
+      </label>
+      <label class="admin-login-field">
+        <span class="admin-login-label">{{ self.t("admin-system-smtp-username") }}</span>
+        <input type="text" name="smtp_username" value="{{ smtp_username }}" autocapitalize="none" placeholder="no-reply@example.org">
+      </label>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <label class="admin-login-field">
+        <span class="admin-login-label">{{ self.t("admin-system-smtp-password") }}</span>
+        <input type="password" name="smtp_password" autocomplete="new-password"
+               placeholder="{% if smtp_has_password %}{{ self.t("admin-system-smtp-password-keep") }}{% else %}{{ self.t("admin-system-smtp-password-ph") }}{% endif %}">
+      </label>
+      <label class="admin-login-field">
+        <span class="admin-login-label">{{ self.t("admin-system-smtp-public-url") }}</span>
+        <input type="url" name="smtp_public_url" value="{{ smtp_public_url }}" autocapitalize="none" placeholder="https://portal.example.org">
+      </label>
+    </div>
+
+    {% if smtp_has_password %}
+    <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);cursor:pointer">
+      <input type="checkbox" name="smtp_clear_password" value="1">
+      <span>{{ self.t("admin-system-smtp-clear-password") }}</span>
+    </label>
+    {% endif %}
+
+    <label class="admin-login-field">
+      <span class="admin-login-label">{{ self.t("admin-system-smtp-welcome-notice") }}</span>
+      <textarea name="smtp_welcome_notice" rows="3" placeholder="{{ self.t("admin-system-smtp-welcome-notice-ph") }}">{{ smtp_welcome_notice }}</textarea>
+    </label>
+
+    <div>
+      <button type="submit" class="admin-login-btn" style="width:auto">
+        <i class="ti ti-device-floppy" aria-hidden="true"></i>
+        {{ self.t("admin-system-smtp-save") }}
+      </button>
+    </div>
+  </form>
+
+  <form method="post" action="{{ base }}/admin/system/smtp/test"
+        style="margin-top:12px;padding-top:12px;border-top:0.5px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <input type="email" name="test_to" required autocapitalize="none"
+           placeholder="admin@example.org" aria-label="{{ self.t("admin-system-smtp-test-to") }}"
+           style="flex:1;min-width:220px">
+    <button type="submit" class="dash-action" style="width:auto">
+      <i class="ti ti-send" aria-hidden="true"></i>
+      {{ self.t("admin-system-smtp-test") }}
     </button>
   </form>
 </div>

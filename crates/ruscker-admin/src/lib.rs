@@ -33,6 +33,7 @@ pub mod images;
 pub mod jobs;
 pub mod leader;
 pub mod logbuf;
+pub mod mailer;
 pub mod markdown;
 pub mod media_zip;
 pub mod metrics_cache;
@@ -341,6 +342,8 @@ pub struct AppState {
     /// when a DB is wired) POSTs the events to the operator-configured
     /// webhook URL.
     pub alerts: alerts::AlertSink,
+    /// Outbound SMTP mailer sink.
+    pub mailer: mailer::MailSink,
     /// User-activity sink (#1021). Capture sites (login, new app session)
     /// call `record` — a non-blocking enqueue; one drain task (started in
     /// `AdminServer::run` when a DB is wired) batch-writes to `user_activity`.
@@ -415,6 +418,7 @@ impl AdminServer {
             catalog_cache: Arc::new(tokio::sync::RwLock::new(None)),
             access_counter: Arc::new(access_counter::AccessCounter::default()),
             alerts: alerts::AlertSink::default(),
+            mailer: mailer::MailSink::default(),
             activity: activity::ActivitySink::default(),
         };
         Ok(Self {
@@ -656,7 +660,9 @@ impl AdminServer {
         // about a server that is going down on purpose are noise.
         if let Some(db) = self.state.db.clone() {
             #[allow(clippy::let_underscore_future)]
-            let _ = alerts::spawn(&self.state.alerts, db);
+            let _ = alerts::spawn(&self.state.alerts, db.clone());
+            #[allow(clippy::let_underscore_future)]
+            let _ = mailer::spawn(&self.state.mailer, db, self.state.master_key.clone());
         }
 
         // User-activity drain (#1021): one task batch-writes login/app-access
@@ -864,6 +870,8 @@ pub fn router_with_images(state: AppState, _images_dir: Option<&Path>) -> Router
         .merge(routes::assets::routes())
         .merge(routes::prefs::routes())
         .merge(routes::admin::routes())
+        .merge(routes::recovery::routes())
+        .merge(routes::access_requests::routes())
         .merge(routes::oidc::routes())
         .layer(axum::middleware::from_fn(security_headers))
         // CSRF defense for the chrome's mutations (#259). Layered on the
@@ -1078,7 +1086,12 @@ async fn must_change_password_guard(
         && path != "/admin/account/password"
         && !path.starts_with("/admin/login")
         && !path.starts_with("/admin/logout")
-        && !path.starts_with("/admin/setup");
+        && !path.starts_with("/admin/setup")
+        // Password recovery is for someone who is NOT signed in; a stale or
+        // just-revoked session cookie must not bounce them to the sign-in
+        // page in the middle of it.
+        && path != "/admin/forgot-password"
+        && path != "/admin/reset-password";
     if gated {
         if let Some(pool) = state.db.as_ref() {
             // Cookies are populated by the outer CookieManagerLayer, so the

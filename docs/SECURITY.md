@@ -535,7 +535,19 @@ easy-to-type generator — do not depend on either.
   with `RUSCKER_MASTER_KEY` (AES-256-GCM) and never rendered back. E-mail
   cannot be enabled without a public portal URL, a server and a sender:
   links in messages are built from the configured URL, **never from the
-  request's `Host` header**.
+  request's `Host` header**. The form saves all of them — server, login,
+  password, certificate exception — in **one transaction**, and a send reads
+  them in one query, so a message never goes out with the server of one
+  configuration and the password of another. When the server name changes,
+  a certificate exception that was already stored is switched off. The
+  stored password is bound to its destination and level of protection: it
+  is dropped, unless typed in the same save, when the server, the port or
+  the TLS mode changes or when the certificate exception is switched on —
+  the password, which the admin never shows, must not be delivered to
+  whatever destination is typed into the form. The save itself goes through
+  only while the stored server, port, TLS mode, exception and password are
+  still the ones that decision was taken from; if another administrator
+  saved meanwhile, nothing is written and the page says so.
 - **Transport.** STARTTLS and implicit TLS verify the server's certificate
   chain and name. When STARTTLS is the chosen mode it is *required*, not
   opportunistic — a server that does not offer it is refused. The
@@ -549,39 +561,82 @@ easy-to-type generator — do not depend on either.
   parses each recipient as a single address before sending. The two checks
   are not identical: an address the form accepted can still be refused at
   delivery.
-- **Delivery is best effort.** Messages wait in memory (64 at most) and are
-  sent one at a time; a full queue, a disabled mailer or a refused send
-  drops the message with a log line and no retry. No page reports delivery.
+- **Delivery is best effort, paced and retried.** Messages wait in memory
+  and go out one at a time: at least two seconds apart, and at least a
+  minute after the last message *delivered* to the same address (a relay
+  may accept a burst that the destination then holds back). One whole SMTP
+  exchange has a 60-second deadline, so a server gone silent cannot hold
+  the queue. A send that fails for a reason that may pass — the deadline, a
+  dropped connection, a "try later" answer, the settings being unreadable
+  for a moment — is tried again no sooner than 30 seconds later, and once
+  more no sooner than two minutes after that; a permanent refusal is not
+  retried. A retry after a connection that broke late can deliver a message
+  twice. A message is dropped, with a log line, when the queue is full (64
+  handed over, 256 waiting for their turn), when e-mail was switched off
+  while it waited, or after the third failure; messages still waiting when
+  the process stops are not sent. No page reports delivery: the approval
+  page says only whether the message was **handed to the queue**. A queued
+  first password goes to the address the account had when it was queued,
+  even if the address is corrected in the minutes it may wait.
+  The reason shown after a failed test e-mail has the SMTP password cut
+  out, in clear and in the base64 forms it is sent in.
 - **Reset links.** A random token, stored only as a hash, single use, valid
   30 minutes, and bound to the account's authentication generation and
   e-mail address at issue. A password or role change — or another link of
-  the same account being used — closes it for good. An e-mail change makes
-  it unusable only while the address differs: if the original address is
-  put back within the 30 minutes, an unused link works again. Redemption re-checks all
+  the same account being used — closes it for good, and so does a change
+  of the e-mail address: putting the old address back does not revive a
+  link. Redemption re-checks all
   of that inside the transaction that writes the password. A reset ends the
   account's sessions and trusted-device grants and does **not** remove
   two-step verification. An accepted submission shows the same
   confirmation for known and unknown accounts; an address shared by two
   accounts recovers neither; for three minutes after a link is issued no
-  other is issued for that account (a check, not a lock: two simultaneous
-  submissions can both pass); the form is throttled per submitted
-  identifier and per address. *Known gap:* the response time of the page is
-  not equalized between the two cases.
+  other is issued for that account — decided by the statement that stores
+  the link, so simultaneous submissions get one link between them. The
+  form has a budget of its own, apart from the sign-in throttle: per ten
+  minutes, 5 submissions per identifier, 20 per address and 200 in total;
+  using it up does not affect sign-in. The lookup, the link and the message
+  are produced in a task of their own, which the answer does not wait for:
+  the page does the same work for an account that exists and for one that
+  does not (the task may start before the answer is on the wire, so this
+  narrows the timing difference rather than proving it zero). An
+  identifier longer than 254 characters is answered the same way without
+  being looked up. *Known gap:* that an address is not shared with another
+  account is checked before the link is issued, not in the same statement —
+  closed for good only by the unique index on e-mail (not yet in place). Links that expired or were used are
+  deleted a week later.
 - **Access requests.** The public form is unauthenticated input. E-mail is
   limited to 254 bytes, name and department to 200 characters, groups to
-  500, justification to 2,000; the username has a restricted alphabet but
-  *no length limit of its own*. The form refuses a second open request for
-  the same username or e-mail and stops while 500 requests are waiting, and
-  it is throttled per username key and per address — all checks at
-  submission, not database constraints, so concurrent submissions can
-  overlap. Nothing in a request is trusted: the reviewer chooses what is
+  500, justification to 2,000, the username to 64 characters of a
+  restricted alphabet. The form refuses a second open request for
+  the same username or e-mail and stops while 500 requests are waiting —
+  both decided by the statement that stores the request, so submissions
+  arriving together cannot overlap (a signed-in group request is one per
+  account and does not count against the 500). The page answers
+  "submitted" before the account lookup and the insert, which run in a task
+  of their own: the answer and its timing do not depend on whether the
+  username already has an account. A full queue answers "too many" to
+  everyone. What does differ is the **receipt**: with e-mail on, only a
+  request that was stored is acknowledged — to the address typed in the
+  form, one open request per address. Control characters in the text fields
+  are refused. It has a budget of its own,
+  apart from the sign-in throttle: per ten minutes, 5 submissions per
+  username, 10 per address and 100 in total. Nothing in a request is trusted: the reviewer chooses what is
   granted. An Editor reviews only requests naming at least one of their
   groups and can grant only their own groups (a mixed list is refused
   whole); for a group request linked to an existing account, not when that
-  account is an Admin or their own. A group request is tied to the
+  account is an Admin or their own — re-checked on the account row the
+  write claims (approval) or inside the write (rejection), so a requester
+  promoted while the page was open is not decided by an Editor. A group request is tied to the
   account's id, so it cannot be applied to a different account that later
-  took the same username; such a request stays pending until rejected.
-  Approvals and rejections are audited.
+  took the same username. Deleting an account closes its waiting requests
+  in the same transaction, and approving a request whose account is gone
+  closes it instead of leaving it in the queue. An approval is **one
+  transaction** — the decision, the account (or its new groups) and their
+  audit rows: no request is approved without its account, and of two
+  reviewers exactly one decides. Approvals and rejections are audited;
+  decided requests are deleted after `server.activity-retention-days`
+  (the audit rows stay).
 - **First passwords.** The password generated on approval is shown once to
   the reviewer over a `no-store` response and, when e-mail is enabled,
   queued for the person — **e-mail is not a confidential channel**, which is why such a

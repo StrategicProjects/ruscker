@@ -131,6 +131,10 @@ struct ForgotForm {
     identifier: String,
 }
 
+/// Longest identifier the recovery form looks up (an e-mail address is at
+/// most 254 bytes; usernames are shorter).
+const MAX_IDENTIFIER_CHARS: usize = 254;
+
 async fn forgot_submit(
     State(state): State<AppState>,
     loc: Locale,
@@ -149,6 +153,14 @@ async fn forgot_submit(
     let client = crate::activity::ClientInfo::from_request(&state, &headers, peer.0.as_ref());
     let address = crate::activity::address_bucket(client.ip.as_deref());
     let identifier = form.identifier.trim();
+
+    // Longer than any username or e-mail address can be: no account has it.
+    // Answered like any other submission, without keeping or looking up the
+    // text — the form's budget is keyed by identifier, and nothing
+    // unauthenticated should make the portal hold an arbitrarily long one.
+    if identifier.chars().count() > MAX_IDENTIFIER_CHARS || identifier.contains('\0') {
+        return forgot_sent_page(&state, loc, theme).await;
+    }
 
     if identifier.is_empty() {
         let brand = super::landing::portal_brand(&state, loc).await;
@@ -172,9 +184,10 @@ async fn forgot_submit(
         };
     }
 
-    // Reuse the sign-in rate limiter keyed on recovery to throttle brute-force.
-    let throttle_key = format!("__forgot__:{identifier}");
-    if let Err(wait) = state.login_limiter.begin(&throttle_key, &address) {
+    // The form's OWN budget (per identifier, per address, in total), apart
+    // from the sign-in throttle: asking for links must not use up what
+    // people need to sign in.
+    if let Err(wait) = state.public_forms.recovery.admit(identifier, &address) {
         let brand = super::landing::portal_brand(&state, loc).await;
         let page = ForgotPasswordPage {
             locale: loc,
@@ -201,64 +214,73 @@ async fn forgot_submit(
         return resp;
     }
 
-    // Resolve target user: by username first; if the input looks like an
-    // e-mail, only match when there is a UNIQUE account with that e-mail.
-    let target_user = resolve_unique_recovery_user(db, identifier).await;
-    if let Some(user) = target_user {
-        if user.email.as_deref().is_some_and(|e| !e.trim().is_empty()) {
-            let recent = db::password_resets::has_recent_token(
-                db,
-                &user.id,
-                Duration::minutes(RESET_COOLDOWN_MINS),
-            )
-            .await
-            .unwrap_or(true);
-            if !recent {
-                if let Ok(raw_token) = db::password_resets::issue(
-                    db,
-                    &user.id,
-                    db::password_resets::TokenPurpose::Reset,
-                    Duration::minutes(RESET_TOKEN_TTL_MINS),
-                )
-                .await
-                {
-                    // The recipient is the address the LINK is bound to, read
-                    // back through the link — not the one from the lookup
-                    // above, which may be a moment older. No match, no mail.
-                    let bound_to = db::password_resets::find_valid_by_token(db, &raw_token)
-                        .await
-                        .ok()
-                        .flatten()
-                        .and_then(|info| info.email)
-                        .filter(|e| !e.trim().is_empty());
-                    let Some(email) = bound_to.as_deref() else {
-                        return forgot_sent_page(&state, loc, theme).await;
-                    };
-                    let cfg = crate::mailer::load_config(db, &state.master_key)
-                        .await
-                        .unwrap_or_default();
-                    let link = portal_link(
-                        &cfg.public_url,
-                        &state.base_path,
-                        &format!("/admin/reset-password?token={raw_token}"),
-                    );
-                    let subject = state.locales.t(loc, "mail-reset-subject", None);
-                    let mut args = fluent_bundle::FluentArgs::new();
-                    args.set("username", user.username.clone());
-                    args.set("link", link);
-                    args.set("minutes", RESET_TOKEN_TTL_MINS);
-                    let body = state.locales.t(loc, "mail-reset-body", Some(&args));
-                    state.mailer.send(MailMessage {
-                        to: email.to_string(),
-                        subject,
-                        body,
-                    });
-                }
-            }
-        }
-    }
+    // Everything that depends on WHETHER the account exists — looking it
+    // up, issuing the link, writing the message — happens after the answer,
+    // in a task of its own. The answer is the same page either way, and now
+    // it also takes the same time either way.
+    let task_state = state.clone();
+    let identifier = identifier.to_string();
+    tokio::spawn(async move {
+        issue_and_mail_link(&task_state, loc, &identifier).await;
+    });
 
     forgot_sent_page(&state, loc, theme).await
+}
+
+/// The work behind a recovery request: find the account, issue a link
+/// (unless one was issued moments ago) and queue the message.
+async fn issue_and_mail_link(state: &AppState, loc: Locale, identifier: &str) {
+    let Some(db) = state.db.as_ref() else { return };
+    // By username first; if the input looks like an e-mail, only when there
+    // is a UNIQUE account with that e-mail.
+    let Some(user) = resolve_unique_recovery_user(db, identifier).await else {
+        return;
+    };
+    if user.email.as_deref().is_none_or(|e| e.trim().is_empty()) {
+        return;
+    }
+    // "No link within the last few minutes" and the new link are decided
+    // together: two requests for one account cannot both get one.
+    let raw_token = match db::password_resets::issue_if_cooled(
+        db,
+        &user.id,
+        Duration::minutes(RESET_TOKEN_TTL_MINS),
+        Duration::minutes(RESET_COOLDOWN_MINS),
+    )
+    .await
+    {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!(error = ?e, "issue reset link failed");
+            return;
+        }
+    };
+    // The recipient is the address the LINK is bound to, read back through
+    // the link — not the one from the lookup above, which may be a moment
+    // older. No match, no mail.
+    let bound_to = db::password_resets::find_valid_by_token(db, &raw_token)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|info| info.email)
+        .filter(|e| !e.trim().is_empty());
+    let Some(email) = bound_to else { return };
+    let cfg = crate::mailer::load_config(db, &state.master_key)
+        .await
+        .unwrap_or_default();
+    let link = portal_link(
+        &cfg.public_url,
+        &state.base_path,
+        &format!("/admin/reset-password?token={raw_token}"),
+    );
+    let subject = state.locales.t(loc, "mail-reset-subject", None);
+    let mut args = fluent_bundle::FluentArgs::new();
+    args.set("username", user.username.clone());
+    args.set("link", link);
+    args.set("minutes", RESET_TOKEN_TTL_MINS);
+    let body = state.locales.t(loc, "mail-reset-body", Some(&args));
+    state.mailer.send(MailMessage { to: email, subject, body });
 }
 
 /// The one answer of a recovery request, whatever happened behind it.
@@ -501,6 +523,9 @@ async fn reset_submit(
 /// Send the welcome e-mail when an account is created via `/admin/users` (or
 /// when an access request is approved), including username, initial password,
 /// accessible app links, and the optional notice configured in `/admin/system`.
+///
+/// Returns whether the message was QUEUED for delivery (not whether it was
+/// sent, which nobody knows yet).
 pub(crate) async fn send_welcome_email(
     state: &AppState,
     loc: Locale,
@@ -509,13 +534,13 @@ pub(crate) async fn send_welcome_email(
     role: Role,
     groups: &[String],
     to_email: &str,
-) {
-    let Some(db) = state.db.as_ref() else { return };
+) -> bool {
+    let Some(db) = state.db.as_ref() else { return false };
     let Ok(cfg) = crate::mailer::load_config(db, &state.master_key).await else {
-        return;
+        return false;
     };
     if !cfg.enabled || cfg.host.trim().is_empty() || cfg.from.trim().is_empty() {
-        return;
+        return false;
     }
 
     let specs = crate::catalog::effective_specs_cached(state).await;
@@ -570,5 +595,5 @@ pub(crate) async fn send_welcome_email(
         to: to_email.to_string(),
         subject,
         body,
-    });
+    })
 }

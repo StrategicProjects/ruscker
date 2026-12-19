@@ -624,6 +624,50 @@ pub fn spawn_retention(db: ConfigDb, retention_days: u32) -> Option<tokio::task:
     }))
 }
 
+/// How long a recovery link is kept after it stopped being usable. Far
+/// longer than the few minutes the recovery cooldown looks back.
+const DEAD_LINK_KEPT: chrono::Duration = chrono::Duration::days(7);
+
+/// Housekeeping of the self-service flows, every [`RETENTION_INTERVAL`]:
+/// recovery links that expired or were used over a week ago are deleted;
+/// access requests decided more than `retention_days` ago are deleted too
+/// (`0` keeps them forever, as for the activity log). Requests still waiting
+/// are never touched, and every decision stays in the audit log.
+pub fn spawn_self_service_cleanup(db: ConfigDb, retention_days: u32) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            self_service_cleanup_once(&db, retention_days, Utc::now()).await;
+            tokio::time::sleep(RETENTION_INTERVAL).await;
+        }
+    })
+}
+
+/// One pass of [`spawn_self_service_cleanup`].
+pub async fn self_service_cleanup_once(
+    db: &ConfigDb,
+    retention_days: u32,
+    now: chrono::DateTime<Utc>,
+) {
+    match db::password_resets::purge_dead_before(db, now - DEAD_LINK_KEPT).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(rows = n, "purged dead recovery links"),
+        Err(e) => tracing::warn!(error = ?e, "recovery link purge failed"),
+    }
+    if retention_days == 0 {
+        return;
+    }
+    let Some(cutoff) = chrono::Duration::try_days(i64::from(retention_days))
+        .and_then(|age| now.checked_sub_signed(age))
+    else {
+        return;
+    };
+    match db::access_requests::purge_reviewed_before(db, cutoff).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(rows = n, retention_days, "purged old reviewed access requests"),
+        Err(e) => tracing::warn!(error = ?e, "access request purge failed"),
+    }
+}
+
 /// One retention pass: delete what is older than `retention_days`.
 /// Never panics — an absurdly large value (a date before the calendar
 /// begins) simply purges nothing.

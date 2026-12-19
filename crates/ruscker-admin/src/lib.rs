@@ -205,6 +205,9 @@ pub struct AppState {
     /// force against the admin token. Shared (Arc) so every
     /// cloned `AppState` sees the same window.
     pub login_limiter: Arc<auth::LoginRateLimiter>,
+    /// Budgets of the public forms (password recovery, access request) —
+    /// apart from the sign-in throttle on purpose.
+    pub public_forms: Arc<auth::PublicForms>,
     /// Per-client, per-spec request limiter enforcing each API
     /// spec's `api.rate-limit`. Shared (Arc) so every cloned
     /// `AppState` sees the same sliding windows. Specs without a
@@ -396,6 +399,7 @@ impl AdminServer {
             admin_auth: auth::AdminAuth::from_env(),
             admin_sessions: Arc::new(auth::InMemoryAdminSessionStore::default_policy()),
             login_limiter: Arc::new(auth::LoginRateLimiter::default_policy()),
+            public_forms: Default::default(),
             api_limiter: Arc::new(ratelimit::ApiRateLimiter::new()),
             db: None,
             images_dir: None,
@@ -681,6 +685,9 @@ impl AdminServer {
             let days = self.state.config.server.effective_activity_retention_days();
             #[allow(clippy::let_underscore_future)]
             let _ = activity::spawn_retention(db.clone(), days);
+            // Dead recovery links and old reviewed access requests (#1137).
+            #[allow(clippy::let_underscore_future)]
+            let _ = activity::spawn_self_service_cleanup(db.clone(), days);
             // The sign-in throttle's "people the portal knows" (#1094),
             // rebuilt from the database so a restart does not forget them.
             // With RUSCKER_COOKIE_KEY set it also keeps its own table of

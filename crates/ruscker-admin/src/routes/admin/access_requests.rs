@@ -28,6 +28,9 @@ pub fn routes() -> Router<AppState> {
         .route("/admin/access-requests/{id}/reject", post(reject))
 }
 
+/// Requests shown per page of the queue.
+const PAGE_SIZE: i64 = 50;
+
 #[derive(Template)]
 #[template(path = "admin/access_requests.html")]
 struct AccessRequestsPage<'a> {
@@ -39,19 +42,25 @@ struct AccessRequestsPage<'a> {
     nav_section: &'static str,
     role: Role,
     requests: Vec<db::access_requests::AccessRequestRow>,
+    /// `"pending"` or `"reviewed"`: the part of the queue on this page.
+    view: &'static str,
+    page: i64,
+    pages: i64,
     pending_count: i64,
-    total_count: i64,
+    reviewed_count: i64,
     flash: &'static str,
     /// Set only on the response to an approval that created an account:
     /// its username and first password, shown ONCE to the reviewer (the
-    /// server keeps only the hash). Whether it also went out by e-mail.
+    /// server keeps only the hash). Whether it was also queued for e-mail.
     new_account: Option<NewAccount>,
 }
 
 struct NewAccount {
     username: String,
     password: String,
-    mailed: bool,
+    /// The welcome e-mail was handed to the delivery queue. Not "sent" and
+    /// not "delivered": the page says exactly this much.
+    mail_queued: bool,
 }
 
 impl AccessRequestsPage<'_> {
@@ -73,18 +82,50 @@ impl AccessRequestsPage<'_> {
     fn kpis(&self) -> [KpiMetric; 2] {
         [
             KpiMetric::new("ti-clock", "admin-req-kpi-pending", self.pending_count),
-            KpiMetric::new("ti-users", "admin-req-kpi-total", self.total_count),
+            KpiMetric::new("ti-users", "admin-req-kpi-total", self.pending_count + self.reviewed_count),
         ]
     }
 
     fn format_groups(groups: &[String]) -> String {
         groups.join(", ")
     }
+
+    /// The status, in the viewer's language.
+    fn status_label(&self, status: &db::access_requests::RequestStatus) -> String {
+        self.t(match status {
+            db::access_requests::RequestStatus::Pending => "admin-req-status-pending",
+            db::access_requests::RequestStatus::Approved => "admin-req-status-approved",
+            db::access_requests::RequestStatus::Rejected => "admin-req-status-rejected",
+        })
+    }
+
+    /// A reviewer's note as written — except the two notes the portal
+    /// itself leaves, which are shown in the viewer's language.
+    fn note_label(&self, note: &str) -> String {
+        match note {
+            db::access_requests::NOTE_ACCOUNT_DELETED => self.t("admin-req-note-account-deleted"),
+            NOTE_ACCOUNT_GONE => self.t("admin-req-note-account-gone"),
+            other => other.to_string(),
+        }
+    }
+
+    fn pager_status(&self) -> String {
+        let mut args = fluent_bundle::FluentArgs::new();
+        args.set("page", self.page);
+        args.set("pages", self.pages);
+        self.locales.t(self.locale, "admin-req-pager", Some(&args))
+    }
 }
+
+/// Note left on a group request that could not be approved because its
+/// account no longer exists (see [`approve`]).
+const NOTE_ACCOUNT_GONE: &str = "account no longer exists";
 
 #[derive(Debug, Deserialize)]
 struct ListQuery {
     flash: Option<String>,
+    view: Option<String>,
+    page: Option<i64>,
 }
 
 async fn index(
@@ -101,12 +142,18 @@ async fn index(
         Some("exists") => "exists",
         Some("email-exists") => "email-exists",
         Some("stale") => "stale",
+        Some("gone") => "gone",
         _ => "",
     };
-    render_queue(&scope, &state, loc, theme, flash, None).await
+    let view = match q.view.as_deref() {
+        Some("reviewed") => db::access_requests::QueueView::Reviewed,
+        _ => db::access_requests::QueueView::Pending,
+    };
+    render_queue(&scope, &state, loc, theme, flash, None, view, q.page.unwrap_or(1)).await
 }
 
 /// The queue page. `new_account` is the one-time notice of an approval.
+#[allow(clippy::too_many_arguments)]
 async fn render_queue(
     scope: &EditorScope,
     state: &AppState,
@@ -114,20 +161,46 @@ async fn render_queue(
     theme: Theme,
     flash: &'static str,
     new_account: Option<NewAccount>,
+    view: db::access_requests::QueueView,
+    page: i64,
 ) -> Response {
+    use db::access_requests::{EditorView, QueueView};
     let Some(db) = state.db.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "no db").into_response();
     };
-    let visible = (!scope.unscoped).then_some(scope.groups.as_slice());
-    let requests = match db::access_requests::list(db, None, visible).await {
-        Ok(r) => r,
+    // An Editor sees exactly the requests they may act on — the rule of
+    // `editor_may_review`, applied by the database so the queue can be
+    // counted and paged there.
+    let editor = (!scope.unscoped).then(|| EditorView {
+        groups: scope.groups.as_slice(),
+        username: scope.actor(),
+    });
+    let counts = async {
+        let pending = db::access_requests::count(db, QueueView::Pending, editor).await?;
+        let reviewed = db::access_requests::count(db, QueueView::Reviewed, editor).await?;
+        anyhow::Ok((pending, reviewed))
+    };
+    let (pending_count, reviewed_count) = match counts.await {
+        Ok(c) => c,
         Err(e) => {
-            tracing::error!(error = ?e, "list access requests failed");
+            tracing::error!(error = ?e, "count access requests failed");
             return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
         }
     };
-    // An Editor sees exactly the requests they may act on — the same rule
-    // the two actions apply — never a row that would then answer 404.
+    let total = if view == QueueView::Pending { pending_count } else { reviewed_count };
+    let pages = ((total + PAGE_SIZE - 1) / PAGE_SIZE).max(1);
+    let page = page.clamp(1, pages);
+    let requests =
+        match db::access_requests::list_page(db, view, editor, PAGE_SIZE, (page - 1) * PAGE_SIZE).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::error!(error = ?e, "list access requests failed");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+            }
+        };
+    // The same rule once more, row by row, by the function the two actions
+    // use: if the SQL above ever drifted from it, a row could be missing
+    // here but never be shown to someone who may not act on it.
     let requests = if scope.unscoped {
         requests
     } else {
@@ -139,11 +212,6 @@ async fn render_queue(
         }
         mine
     };
-    let pending_count = requests
-        .iter()
-        .filter(|r| r.status == db::access_requests::RequestStatus::Pending)
-        .count() as i64;
-    let total_count = requests.len() as i64;
     let page = AccessRequestsPage {
         locale: loc,
         theme,
@@ -153,8 +221,11 @@ async fn render_queue(
         nav_section: "access-requests",
         role: scope.role,
         requests,
+        view: if view == QueueView::Pending { "pending" } else { "reviewed" },
+        page,
+        pages,
         pending_count,
-        total_count,
+        reviewed_count,
         flash,
         new_account,
     };
@@ -313,74 +384,119 @@ async fn approve(
             // reviewer on the page that answers this request; it also goes
             // out by e-mail when e-mail is working and the request has an
             // address. Either way the account must change it at first sign-in.
-            let mailed = email.is_some() && crate::mailer::is_enabled(db).await;
             let Some(initial_password) = generate_simple_password() else {
                 return (StatusCode::INTERNAL_SERVER_ERROR, "random source failed").into_response();
-            };
-            // Claim the request FIRST: of two reviewers (or an approval and
-            // a rejection) exactly one gets past this line, so a rejected
-            // request can never end up with an account.
-            let Ok(true) =
-                db::access_requests::mark_approved(db, &id, scope.actor(), Some(&form.note)).await
-            else {
-                return Redirect::to("/admin/access-requests?flash=stale").into_response();
             };
             let profile = db::users::ProfileInput {
                 setor: req.setor.as_deref(),
                 email: email.as_deref(),
                 celular: req.celular.as_deref(),
             };
-            if let Err(e) = db::users::create_with_profile(
-                db,
+            // Hashed BEFORE the transaction: the slow part must not hold the
+            // database's write lock.
+            let prepared = match db::users::prepare_new_user(
                 &req.username,
                 &initial_password,
                 Role::Viewer,
                 true,
                 &approved_groups,
                 profile,
+                req.full_name.as_deref(),
                 Some(scope.actor()),
             )
             .await
             {
-                tracing::warn!(error = ?e, username = %req.username, "approve access request create user failed");
-                // Could not create the account: back to the queue.
-                if !matches!(db::access_requests::reopen(db, &id, scope.actor()).await, Ok(true)) {
-                    tracing::error!(request = %id, "could not reopen an approval that was not carried out");
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::error!(error = ?e, "prepare account for approval failed");
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "hash error").into_response();
                 }
-                return Redirect::to("/admin/access-requests?flash=exists").into_response();
+            };
+            // ONE transaction: the decision and the account. Of two reviewers
+            // (or an approval and a rejection) exactly one gets the request;
+            // and a failure to create the account leaves the request pending
+            // — never "approved" without an account.
+            match db::access_requests::approve_new_account(
+                db,
+                &id,
+                scope.actor(),
+                Some(&form.note),
+                &prepared,
+            )
+            .await
+            {
+                Ok(true) => {}
+                Ok(false) => return Redirect::to("/admin/access-requests?flash=stale").into_response(),
+                Err(e) => {
+                    tracing::warn!(error = ?e, username = %req.username, "approve access request create user failed");
+                    return Redirect::to("/admin/access-requests?flash=exists").into_response();
+                }
             }
 
             state.invalidate_identity_cache();
-            if let (true, Some(to_email)) = (mailed, email.as_deref()) {
-                crate::routes::recovery::send_welcome_email(
-                    &state,
-                    loc,
-                    &req.username,
-                    &initial_password,
-                    Role::Viewer,
-                    &approved_groups,
-                    to_email,
-                )
-                .await;
+            let mut mail_queued = false;
+            if let Some(to_email) = email.as_deref() {
+                if crate::mailer::is_enabled(db).await {
+                    mail_queued = crate::routes::recovery::send_welcome_email(
+                        &state,
+                        loc,
+                        &req.username,
+                        &initial_password,
+                        Role::Viewer,
+                        &approved_groups,
+                        to_email,
+                    )
+                    .await;
+                }
             }
             // Answer with the page itself (no redirect): the password exists
             // only in this response.
             let notice = NewAccount {
                 username: req.username.clone(),
                 password: initial_password,
-                mailed,
+                mail_queued,
             };
-            return render_queue(&scope, &state, loc, theme, "approved", Some(notice)).await;
+            return render_queue(
+                &scope,
+                &state,
+                loc,
+                theme,
+                "approved",
+                Some(notice),
+                db::access_requests::QueueView::Pending,
+                1,
+            )
+            .await;
         }
         db::access_requests::RequestKind::GroupAccess => {
             // The request is for ONE account, by its id. If that account
             // was deleted the request is void — never fall back to whoever
-            // holds the username now.
-            let Some(uid) = req.user_id.as_deref() else {
-                return Redirect::to("/admin/access-requests?flash=stale").into_response();
+            // holds the username now — and it is closed here, so it does not
+            // sit in the queue until someone rejects it by hand.
+            let by_id = match req.user_id.as_deref() {
+                Some(uid) => db::users::fetch_by_id(db, uid).await,
+                None => Ok(None),
             };
-            let Some(by_id) = db::users::fetch_by_id(db, uid).await.ok().flatten() else {
-                return Redirect::to("/admin/access-requests?flash=stale").into_response();
+            let by_id = match by_id {
+                Ok(Some(u)) => u,
+                Ok(None) => {
+                    let closed = db::access_requests::mark_rejected(
+                        db,
+                        &id,
+                        scope.actor(),
+                        Some(NOTE_ACCOUNT_GONE),
+                        None,
+                    )
+                    .await;
+                    if let Err(e) = closed {
+                        tracing::error!(error = ?e, request = %id, "close orphaned request failed");
+                    }
+                    return Redirect::to("/admin/access-requests?flash=gone").into_response();
+                }
+                Err(e) => {
+                    tracing::error!(error = ?e, "account lookup on approval failed");
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+                }
             };
             // Read again with a snapshot, and write only while the row is
             // still that same account with those same groups.
@@ -389,32 +505,38 @@ async fn approve(
                     Ok(Some((u, snap))) if u.id == by_id.id => (u, snap),
                     _ => return Redirect::to("/admin/access-requests?flash=stale").into_response(),
                 };
+            // The scope decision at the top read this account BEFORE the
+            // snapshot. Decide again on the row the write will claim (the
+            // claim refuses if role or groups change after this): an Editor
+            // never changes an Admin — not even one promoted a moment ago —
+            // nor themself.
+            if !scope.unscoped && (user.role == Role::Admin || user.username == scope.actor()) {
+                return (StatusCode::NOT_FOUND, "not found").into_response();
+            }
             let mut merged = user.groups.clone();
             for g in &approved_groups {
                 if !merged.iter().any(|existing| existing == g) {
                     merged.push(g.clone());
                 }
             }
-            // Claim first (see the new-account branch).
-            let Ok(true) =
-                db::access_requests::mark_approved(db, &id, scope.actor(), Some(&form.note)).await
-            else {
-                return Redirect::to("/admin/access-requests?flash=stale").into_response();
-            };
-            if let Err(e) = db::users::set_groups_checked(
+            // ONE transaction: the membership and the decision.
+            match db::access_requests::approve_group_access(
                 db,
+                &id,
+                scope.actor(),
+                Some(&form.note),
                 &user.username,
                 &merged,
-                Some(scope.actor()),
                 &snapshot,
             )
             .await
             {
-                tracing::warn!(error = ?e, username = %user.username, "approve group access failed");
-                if !matches!(db::access_requests::reopen(db, &id, scope.actor()).await, Ok(true)) {
-                    tracing::error!(request = %id, "could not reopen an approval that was not carried out");
+                Ok(true) => {}
+                Ok(false) => return Redirect::to("/admin/access-requests?flash=stale").into_response(),
+                Err(e) => {
+                    tracing::warn!(error = ?e, username = %user.username, "approve group access failed");
+                    return Redirect::to("/admin/access-requests?flash=stale").into_response();
                 }
-                return Redirect::to("/admin/access-requests?flash=stale").into_response();
             }
             state.invalidate_identity_cache();
 
@@ -462,8 +584,10 @@ async fn reject(
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
 
+    // For an Editor the write re-checks who the request belongs to.
+    let editor = (!scope.unscoped).then(|| scope.actor());
     let Ok(true) =
-        db::access_requests::mark_rejected(db, &id, scope.actor(), Some(&form.note)).await
+        db::access_requests::mark_rejected(db, &id, scope.actor(), Some(&form.note), editor).await
     else {
         return Redirect::to("/admin/access-requests?flash=stale").into_response();
     };

@@ -77,9 +77,17 @@ Notes on the SMTP settings:
   (expired, or issued for another name): the connection stays encrypted, but
   the server is no longer authenticated, so someone on the network path could
   read the SMTP password and the messages.
+- **The stored password belongs to one connection.** Change the server, the
+  port or the security mode, or switch the certificate exception on, and the
+  stored password is dropped unless you type it in the same save (the page
+  says so). A new server name also switches off a certificate exception given
+  to the old one: tick it again if the new server needs it.
+- The whole form is saved together, or not at all when a field is refused —
+  or when someone else saved the SMTP settings while your form was open: the
+  page then says nothing was saved and shows what is stored.
 - **Send test e-mail** reports that the server *accepted* the message. A relay
-  can accept a message that is later held back, so check that it arrives. The
-  reason of a failed test is in the **Logs** tab.
+  can accept a message that is later held back, so check that it arrives. When
+  the test fails, the reason is shown on the page.
 - The sender must be an address the relay is allowed to send for (SPF/DMARC of
   its domain); the same address is used in the envelope and in `From`.
 
@@ -93,11 +101,16 @@ and the access-request notices described below. A **CSV import** and an
 administrator's **password reset** send nothing: hand those passwords over
 yourself.
 
-Messages other than the test wait in memory, at most 64 at a time, and are
-sent one after another. A message that does not fit, or that the server
-refuses, is dropped — never retried — with a warning in the process log (the
-**Logs** tab of the instance that tried to send it). Nothing on a page
-confirms delivery.
+Messages other than the test wait in memory and are sent one after another,
+spaced out: two seconds between messages, and a minute after the last message
+delivered to the same address. A send that fails for a reason that may pass
+(the server did not answer in time, the connection dropped, "try again
+later") is tried twice more, about 30 seconds and then two minutes later. A
+message is dropped — with a warning in the process log, the **Logs** tab of
+the instance that tried to send it — when too many are waiting, when the
+server refuses it for good, after the third failure, or if e-mail is switched
+off or the service restarts while it waits. Nothing on a page confirms
+delivery.
 
 ### Access requests
 
@@ -117,17 +130,18 @@ person asks for more groups at `/account/access-request`. Both land in
   field empty means "what was asked".
 - **Approving a new account** creates it as a Viewer with the groups granted
   and a **simple first password** (easy to type, for example `Tuvo-Meka-47`).
+  The full name typed in the request becomes the account's name.
   The password is shown **once** to the reviewer, on the page that answers
   the approval, and is also queued for e-mail when e-mail is enabled — the
-  page cannot know whether that message arrived. Copy it before
+  page says whether it was queued, and cannot know whether it arrived. Copy it before
   leaving the page: it is not stored in readable form and cannot be shown
   again — reset the password under **Users** if it was lost. The account must
   choose its own password at the first sign-in, and the first password
   [expires](#users-and-access-levels-roles) like any other.
 - **Approving a group request** adds the groups to the account that asked. If
   that account was deleted meanwhile — even if another was created with the
-  same name — the approval fails instead of reaching the newcomer. The request
-  stays in the queue: reject it to clear it.
+  same name — nothing reaches the newcomer: deleting an account closes its
+  waiting requests, and approving one whose account is gone closes it too.
 - **Rejecting** closes the request. The note you type is e-mailed to the
   person when e-mail is working and the request has an address — write it
   for them to read.
@@ -135,11 +149,17 @@ person asks for more groups at `/account/access-request`. Both land in
   acknowledged by e-mail; a signed-in request for groups is not. Granting
   groups and rejecting send a notice when the request or the account has an
   address. Each goes out in the language of whoever triggered it.
+- **The queue** has two views, **Waiting** and **Reviewed**, fifty requests a
+  page. Reviewed requests are removed after `server.activity-retention-days`
+  (180 by default; `0` keeps them); the decision stays in the audit trail.
 - **Limits.** The public form refuses a second open request for the same
-  username or e-mail address, stops accepting while 500 requests are waiting,
-  and is throttled; a signed-in person has one open request at a time. These
-  are checks made when the form is sent, so two submissions at the same
-  instant can both get in. The public form only checks that the e-mail is
+  username or e-mail address and stops accepting while 500 requests are
+  waiting; a signed-in person has one open request at a time. The form also
+  has its own budget of submissions (per username, per address and in total,
+  every ten minutes), separate from the sign-in throttle: a flood of requests
+  does not get in the way of people signing in. The form always answers
+  "submitted" — also for a username that already has an account, for which
+  nothing is stored. The public form only checks that the e-mail is
   well formed — that no other account uses it is checked when you approve.
   Every approval and rejection is in the audit trail.
 

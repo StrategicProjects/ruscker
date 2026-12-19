@@ -1266,6 +1266,7 @@ admin-schedules-status-error = Não executou
 
 # — TOTP / autenticação em dois fatores (#1005)
 chrome-mfa = Autenticação em dois fatores
+chrome-request-access = Pedir acesso a um grupo
 admin-mfa-title = Autenticação em dois fatores
 admin-mfa-help = Proteja sua conta com códigos temporários de um aplicativo autenticador.
 admin-mfa-error-password = A senha atual está incorreta.

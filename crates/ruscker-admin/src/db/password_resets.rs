@@ -126,34 +126,108 @@ pub async fn issue(
     Ok(raw)
 }
 
-/// Whether `user_id` already received a reset token within `cooldown`.
-pub async fn has_recent_token(
+/// Issue a recovery link for `user_id` — unless one was already issued for
+/// that account within `cooldown`. `Ok(None)`: still cooling down (or the
+/// account no longer exists); nothing was written.
+///
+/// The check and the insert cannot be separated by another request: on
+/// SQLite they are one statement (a write statement runs alone); on
+/// Postgres the transaction locks the ACCOUNT row first, so two requests for
+/// one account queue up and the second sees the first one's link.
+pub async fn issue_if_cooled(
     db: &ConfigDb,
     user_id: &str,
+    ttl: Duration,
     cooldown: Duration,
-) -> Result<bool> {
-    let cutoff = Utc::now() - cooldown;
-    let count: (i64,) = match db {
-        ConfigDb::Sqlite(pool) => sqlx::query_as(
-            "SELECT COUNT(*) FROM password_reset_tokens
-              WHERE user_id = ? AND purpose = 'reset' AND created_at > ?",
+) -> Result<Option<String>> {
+    let id = Uuid::new_v4().to_string();
+    let raw = generate_raw_token()?;
+    let token_hash = hash_token(&raw);
+    let now = Utc::now();
+    let expires_at = now + ttl;
+    let cutoff = now - cooldown;
+
+    let inserted = match db {
+        ConfigDb::Sqlite(pool) => sqlx::query(
+            "INSERT INTO password_reset_tokens
+               (id, user_id, token_hash, purpose, expires_at, used_at, created_at, auth_epoch, email)
+             SELECT ?, u.id, ?, 'reset', ?, NULL, ?, u.auth_epoch, u.email
+               FROM users u
+              WHERE u.id = ?
+                AND NOT EXISTS (SELECT 1 FROM password_reset_tokens t
+                                 WHERE t.user_id = u.id AND t.purpose = 'reset'
+                                   AND t.created_at > ?)",
         )
+        .bind(&id)
+        .bind(&token_hash)
+        .bind(expires_at)
+        .bind(now)
         .bind(user_id)
         .bind(cutoff)
-        .fetch_one(pool)
+        .execute(pool)
         .await
-        .context("check recent reset token (sqlite)")?,
-        ConfigDb::Postgres(pool) => sqlx::query_as(
-            "SELECT COUNT(*) FROM password_reset_tokens
-              WHERE user_id = $1 AND purpose = 'reset' AND created_at > $2",
-        )
-        .bind(user_id)
-        .bind(cutoff)
-        .fetch_one(pool)
-        .await
-        .context("check recent reset token (postgres)")?,
+        .context("issue reset token (sqlite)")?
+        .rows_affected(),
+        ConfigDb::Postgres(pool) => {
+            let mut tx = pool.begin().await.context("begin issue tx (postgres)")?;
+            sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .context("lock account for a reset link (postgres)")?;
+            let n = sqlx::query(
+                "INSERT INTO password_reset_tokens
+                   (id, user_id, token_hash, purpose, expires_at, used_at, created_at, auth_epoch, email)
+                 SELECT $1, u.id, $2, 'reset', $3, NULL, $4, u.auth_epoch, u.email
+                   FROM users u
+                  WHERE u.id = $5
+                    AND NOT EXISTS (SELECT 1 FROM password_reset_tokens t
+                                     WHERE t.user_id = u.id AND t.purpose = 'reset'
+                                       AND t.created_at > $6)",
+            )
+            .bind(&id)
+            .bind(&token_hash)
+            .bind(expires_at)
+            .bind(now)
+            .bind(user_id)
+            .bind(cutoff)
+            .execute(&mut *tx)
+            .await
+            .context("issue reset token (postgres)")?
+            .rows_affected();
+            tx.commit().await.context("commit issue tx (postgres)")?;
+            n
+        }
     };
-    Ok(count.0 > 0)
+    Ok((inserted == 1).then_some(raw))
+}
+
+/// Delete links that stopped being usable before `cutoff` — expired, or
+/// used. A link is kept for a while after it dies only because the recovery
+/// cooldown reads recent rows; `cutoff` must be older than that cooldown.
+pub async fn purge_dead_before(db: &ConfigDb, cutoff: DateTime<Utc>) -> Result<u64> {
+    let n = match db {
+        ConfigDb::Sqlite(pool) => sqlx::query(
+            "DELETE FROM password_reset_tokens
+              WHERE expires_at < ? OR (used_at IS NOT NULL AND used_at < ?)",
+        )
+        .bind(cutoff)
+        .bind(cutoff)
+        .execute(pool)
+        .await
+        .context("purge reset tokens (sqlite)")?
+        .rows_affected(),
+        ConfigDb::Postgres(pool) => sqlx::query(
+            "DELETE FROM password_reset_tokens
+              WHERE expires_at < $1 OR (used_at IS NOT NULL AND used_at < $1)",
+        )
+        .bind(cutoff)
+        .execute(pool)
+        .await
+        .context("purge reset tokens (postgres)")?
+        .rows_affected(),
+    };
+    Ok(n)
 }
 
 /// Look up an unused, unexpired token for rendering the reset form.
@@ -456,9 +530,11 @@ mod tests {
             .await
             .unwrap();
         assert!(find_valid_by_token(&db, &raw).await.unwrap().is_some());
-        assert!(has_recent_token(&db, &user.id, Duration::minutes(5))
+        // Inside the cooldown no second link is issued.
+        assert!(issue_if_cooled(&db, &user.id, Duration::minutes(20), Duration::minutes(5))
             .await
-            .unwrap());
+            .unwrap()
+            .is_none());
 
         let new_hash = crate::db::users::hash_password("NewPass2!").unwrap();
         let consumed = consume_and_set_password(&db, &raw, &new_hash)
@@ -567,6 +643,120 @@ mod tests {
         assert!(consume_and_set_password(&db, &raw, &hash).await.unwrap().is_none());
     }
 
+    /// Changing the address closes the account's links for good: putting
+    /// the old address back does not bring one back to life.
+    #[tokio::test]
+    async fn a_link_stays_dead_when_the_address_is_put_back() {
+        let db = mem_db().await;
+        let hash = crate::db::users::hash_password("NewPass2!").unwrap();
+        let user = account(&db, "ivan", "ivan@example.org").await;
+        let raw = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+
+        // Saving the SAME address closes nothing.
+        crate::db::users::update_profile(&db, "ivan", None, Some(" Ivan@Example.org "), None, None)
+            .await
+            .unwrap();
+        assert!(find_valid_by_token(&db, &raw).await.unwrap().is_some());
+
+        // Away and back, through the two writers of the address.
+        crate::db::users::update_profile(&db, "ivan", None, Some("other@example.org"), None, None)
+            .await
+            .unwrap();
+        crate::db::users::update_account(
+            &db,
+            "ivan",
+            crate::db::users::AccountUpdate {
+                role: crate::auth::Role::Viewer,
+                groups: &[],
+                setor: None,
+                email: Some("ivan@example.org"),
+                celular: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(find_valid_by_token(&db, &raw).await.unwrap().is_none());
+        assert!(consume_and_set_password(&db, &raw, &hash).await.unwrap().is_none());
+
+        // The other writer closes links too.
+        let raw = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+        crate::db::users::update_account(
+            &db,
+            "ivan",
+            crate::db::users::AccountUpdate {
+                role: crate::auth::Role::Viewer,
+                groups: &[],
+                setor: None,
+                email: None,
+                celular: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        crate::db::users::update_profile(&db, "ivan", None, Some("ivan@example.org"), None, None)
+            .await
+            .unwrap();
+        assert!(find_valid_by_token(&db, &raw).await.unwrap().is_none());
+    }
+
+    /// Requests for one account arriving together get ONE link; after the
+    /// cooldown another may be issued.
+    #[tokio::test]
+    async fn the_cooldown_is_decided_with_the_insert() {
+        let db = mem_db().await;
+        let user = account(&db, "judy", "judy@example.org").await;
+        let mut burst = Vec::new();
+        for _ in 0..8 {
+            let (db, id) = (db.clone(), user.id.clone());
+            burst.push(tokio::spawn(async move {
+                issue_if_cooled(&db, &id, Duration::minutes(30), Duration::minutes(3)).await.unwrap()
+            }));
+        }
+        let mut links = 0;
+        for task in burst {
+            links += task.await.unwrap().is_some() as i32;
+        }
+        assert_eq!(links, 1);
+
+        // The link is three minutes old: the next request gets a new one.
+        sqlx::query("UPDATE password_reset_tokens SET created_at = ?")
+            .bind(Utc::now() - Duration::minutes(4))
+            .execute(sqlite(&db))
+            .await
+            .unwrap();
+        assert!(issue_if_cooled(&db, &user.id, Duration::minutes(30), Duration::minutes(3))
+            .await
+            .unwrap()
+            .is_some());
+        // No account, no link.
+        assert!(issue_if_cooled(&db, "no-such-id", Duration::minutes(30), Duration::minutes(3))
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    /// Dead links are purged once old; live and recent ones stay.
+    #[tokio::test]
+    async fn only_old_dead_links_are_purged() {
+        let db = mem_db().await;
+        let user = account(&db, "kim", "kim@example.org").await;
+        let live = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+        let _expired_long_ago =
+            issue(&db, &user.id, TokenPurpose::Reset, Duration::days(-30)).await.unwrap();
+        let _expired_now = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(-5)).await.unwrap();
+
+        let cutoff = Utc::now() - Duration::days(7);
+        assert_eq!(purge_dead_before(&db, cutoff).await.unwrap(), 1);
+        assert!(find_valid_by_token(&db, &live).await.unwrap().is_some());
+        let (left,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM password_reset_tokens")
+            .fetch_one(sqlite(&db))
+            .await
+            .unwrap();
+        assert_eq!(left, 2);
+    }
+
     /// No link for an account that no longer exists.
     #[tokio::test]
     async fn no_link_for_a_missing_account() {
@@ -592,7 +782,10 @@ mod tests {
         assert!(issue(&db, "no-such-id", TokenPurpose::Reset, Duration::minutes(20)).await.is_err());
         let first = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
         let second = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
-        assert!(has_recent_token(&db, &user.id, Duration::minutes(5)).await.unwrap());
+        assert!(issue_if_cooled(&db, &user.id, Duration::minutes(20), Duration::minutes(5))
+            .await
+            .unwrap()
+            .is_none());
         let info = find_valid_by_token(&db, &first).await.unwrap().unwrap();
         assert_eq!(info.username, "pgreset");
 
@@ -634,6 +827,30 @@ mod tests {
             let (ra, rb) = (ra.expect("no error for a"), rb.expect("no error for b"));
             assert_eq!(ra.is_some() as u8 + rb.is_some() as u8, 1, "round {round}");
         }
+        // A burst of recovery requests for one account: one link.
+        let user = account(&db, "pgburst", "pgburst@example.org").await;
+        let mut burst = Vec::new();
+        for _ in 0..8 {
+            let (db, id) = (db.clone(), user.id.clone());
+            burst.push(tokio::spawn(async move {
+                issue_if_cooled(&db, &id, Duration::minutes(30), Duration::minutes(3)).await.unwrap()
+            }));
+        }
+        let mut links = Vec::new();
+        for task in burst {
+            links.extend(task.await.unwrap());
+        }
+        assert_eq!(links.len(), 1);
+        // The address goes away and comes back: the link stays dead.
+        crate::db::users::update_profile(&db, "pgburst", None, Some("x@example.org"), None, None)
+            .await
+            .unwrap();
+        crate::db::users::update_profile(&db, "pgburst", None, Some("pgburst@example.org"), None, None)
+            .await
+            .unwrap();
+        assert!(find_valid_by_token(&db, &links[0]).await.unwrap().is_none());
+        assert!(purge_dead_before(&db, Utc::now() + Duration::days(1)).await.unwrap() > 0);
+
         sqlx::query("DELETE FROM users").execute(&pg).await.unwrap();
     }
 }

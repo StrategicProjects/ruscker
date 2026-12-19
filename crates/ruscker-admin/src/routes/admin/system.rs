@@ -81,8 +81,12 @@ struct SystemPage<'a> {
     master_key_configured: bool,
     /// "" | "alerts-saved" | "alerts-bad-url" | "alerts-test" |
     /// "alerts-no-url" | "smtp-saved" | "smtp-bad-url" | "smtp-bad-port" |
-    /// "smtp-no-key" | "smtp-test-ok" | "smtp-test-fail" | "smtp-disabled"
+    /// "smtp-no-key" | "smtp-test-ok" | "smtp-test-fail" | "smtp-disabled" |
+    /// "smtp-saved-cert-cleared"
     flash: &'static str,
+    /// Why the test e-mail failed, as the SMTP library reported it. Only on
+    /// the response to a failed test.
+    smtp_test_error: Option<String>,
 }
 
 impl SystemPage<'_> {
@@ -120,6 +124,36 @@ async fn index(
     theme: Theme,
     Query(q): Query<SystemQuery>,
 ) -> Response {
+    let flash = match q.flash.as_deref() {
+        Some("alerts-saved") => "alerts-saved",
+        Some("alerts-bad-url") => "alerts-bad-url",
+        Some("alerts-test") => "alerts-test",
+        Some("alerts-no-url") => "alerts-no-url",
+        Some("smtp-saved") => "smtp-saved",
+        Some("smtp-saved-host-changed") => "smtp-saved-host-changed",
+        Some("smtp-stale") => "smtp-stale",
+        Some("smtp-bad-url") => "smtp-bad-url",
+        Some("smtp-bad-port") => "smtp-bad-port",
+        Some("smtp-bad-from") => "smtp-bad-from",
+        Some("smtp-no-key") => "smtp-no-key",
+        Some("smtp-test-ok") => "smtp-test-ok",
+        Some("smtp-test-fail") => "smtp-test-fail",
+        Some("smtp-disabled") => "smtp-disabled",
+        _ => "",
+    };
+    render_page(&admin, &state, loc, theme, flash, None).await
+}
+
+/// The System page. `smtp_test_error` is the reason of a failed test
+/// e-mail, shown on the response to that test only.
+async fn render_page(
+    admin: &RequireAdmin,
+    state: &AppState,
+    loc: Locale,
+    theme: Theme,
+    flash: &'static str,
+    smtp_test_error: Option<String>,
+) -> Response {
     let (docker_connected, docker_version) = match state.backend.as_ref() {
         Some(b) => (true, b.backend_version().await.ok().flatten()),
         None => (false, None),
@@ -129,7 +163,7 @@ async fn index(
         Some(crate::db::ConfigDb::Sqlite(_)) => "sqlite",
         Some(crate::db::ConfigDb::Postgres(_)) => "postgres",
     };
-    let spec_count = crate::catalog::effective_specs_cached(&state)
+    let spec_count = crate::catalog::effective_specs_cached(state)
         .await
         .len();
     let replica_count = state.replicas.read().await.all().count();
@@ -159,21 +193,6 @@ async fn index(
             .flatten()
             .is_some_and(|v| v == "true"),
         None => false,
-    };
-    let flash = match q.flash.as_deref() {
-        Some("alerts-saved") => "alerts-saved",
-        Some("alerts-bad-url") => "alerts-bad-url",
-        Some("alerts-test") => "alerts-test",
-        Some("alerts-no-url") => "alerts-no-url",
-        Some("smtp-saved") => "smtp-saved",
-        Some("smtp-bad-url") => "smtp-bad-url",
-        Some("smtp-bad-port") => "smtp-bad-port",
-        Some("smtp-bad-from") => "smtp-bad-from",
-        Some("smtp-no-key") => "smtp-no-key",
-        Some("smtp-test-ok") => "smtp-test-ok",
-        Some("smtp-test-fail") => "smtp-test-fail",
-        Some("smtp-disabled") => "smtp-disabled",
-        _ => "",
     };
 
     let page = SystemPage {
@@ -215,6 +234,7 @@ async fn index(
         access_requests_enabled,
         master_key_configured: state.master_key.is_configured(),
         flash,
+        smtp_test_error,
     };
     super::render(&page).into_response()
 }
@@ -361,64 +381,115 @@ async fn save_smtp(
         return Redirect::to("/admin/system?flash=smtp-no-key").into_response();
     }
 
-    let pairs = [
-        (crate::db::settings::SMTP_ENABLED, enabled.to_string()),
-        (crate::db::settings::SMTP_HOST, form.smtp_host.trim().to_string()),
-        (crate::db::settings::SMTP_PORT, port.to_string()),
-        (crate::db::settings::SMTP_TLS, tls.to_string()),
-        (
-            crate::db::settings::SMTP_TLS_ACCEPT_INVALID_CERTS,
-            form.smtp_accept_invalid_certs.is_some().to_string(),
-        ),
-        (crate::db::settings::SMTP_FROM, form.smtp_from.trim().to_string()),
-        (crate::db::settings::SMTP_USERNAME, form.smtp_username.trim().to_string()),
-        (crate::db::settings::SMTP_PUBLIC_URL, public_url.to_string()),
-        (
-            crate::db::settings::SMTP_WELCOME_NOTICE,
-            form.smtp_welcome_notice.trim().to_string(),
-        ),
-        (crate::db::settings::ACCESS_REQUESTS_ENABLED, access_req.to_string()),
+    let host = form.smtp_host.trim();
+    // The certificate exception and the stored password belong to ONE
+    // server. When the server changes, neither follows it: the exception is
+    // ticked again, knowingly, and the password is typed again. Otherwise
+    // whoever holds an Admin session could point the form at a server of
+    // their own and be handed a password the admin never shows.
+    // A failed read refuses the save: guessing "nothing was stored" here
+    // would carry both over. And the save below goes through only while
+    // these five still hold what is read here — two admins saving at once
+    // cannot end with the server of one and the password of the other.
+    const WATCHED: [&str; 5] = [
+        crate::db::settings::SMTP_HOST,
+        crate::db::settings::SMTP_TLS_ACCEPT_INVALID_CERTS,
+        crate::db::settings::SMTP_PASSWORD_ENC,
+        crate::db::settings::SMTP_PORT,
+        crate::db::settings::SMTP_TLS,
     ];
-    for (k, v) in pairs {
-        if let Err(e) = crate::db::settings::set(db, k, &v, actor).await {
-            tracing::error!(key = k, error = ?e, "save smtp setting failed");
+    let stored = match crate::db::settings::get_many(db, &WATCHED).await {
+        Ok(stored) => stored,
+        Err(e) => {
+            tracing::error!(error = ?e, "read smtp settings before saving failed");
             return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
         }
-    }
+    };
+    let stored_host = stored
+        .get(crate::db::settings::SMTP_HOST)
+        .map(|h| h.trim())
+        .unwrap_or_default();
+    let had_exception = stored
+        .get(crate::db::settings::SMTP_TLS_ACCEPT_INVALID_CERTS)
+        .is_some_and(|v| v == "true");
+    let host_changed = !stored_host.eq_ignore_ascii_case(host);
+    let cert_cleared =
+        host_changed && had_exception && form.smtp_accept_invalid_certs.is_some();
+    let accept_invalid = form.smtp_accept_invalid_certs.is_some() && !cert_cleared;
+    let had_password = stored
+        .get(crate::db::settings::SMTP_PASSWORD_ENC)
+        .is_some_and(|v| !v.is_empty());
+    // The password was given to one destination at one level of protection:
+    // server, port, TLS mode, certificate checked. Any of those changing —
+    // not only the name — asks for it again.
+    let stored_port = stored
+        .get(crate::db::settings::SMTP_PORT)
+        .and_then(|p| p.trim().parse::<u16>().ok())
+        .unwrap_or(587);
+    let stored_tls = crate::mailer::SmtpTls::parse(
+        stored.get(crate::db::settings::SMTP_TLS).map(String::as_str).unwrap_or_default(),
+    )
+    .as_str();
+    let destination_changed = host_changed
+        || stored_port != port
+        || stored_tls != tls
+        || (accept_invalid && !had_exception);
+    let password_dropped = destination_changed
+        && had_password
+        && form.smtp_password.is_empty()
+        && form.smtp_clear_password.is_none();
 
-    if form.smtp_clear_password.is_some() {
-        if let Err(e) = crate::db::settings::set(
-            db,
-            crate::db::settings::SMTP_PASSWORD_ENC,
-            "",
-            actor,
-        )
-        .await
-        {
-            tracing::error!(error = ?e, "clear smtp password failed");
-            return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
-        }
+    // The new password (or its removal) is saved WITH the rest.
+    let password_enc = if form.smtp_clear_password.is_some() || password_dropped {
+        Some(String::new())
     } else if !form.smtp_password.is_empty() {
-        let enc = match crate::mailer::encrypt_secret(&state.master_key, &form.smtp_password) {
-            Ok(v) => v,
+        match crate::mailer::encrypt_secret(&state.master_key, &form.smtp_password) {
+            Ok(v) => Some(v),
             Err(e) => {
                 tracing::error!(error = ?e, "encrypt smtp password failed");
                 return Redirect::to("/admin/system?flash=smtp-no-key").into_response();
             }
-        };
-        if let Err(e) = crate::db::settings::set(
-            db,
-            crate::db::settings::SMTP_PASSWORD_ENC,
-            &enc,
-            actor,
-        )
-        .await
-        {
-            tracing::error!(error = ?e, "save smtp password failed");
+        }
+    } else {
+        None
+    };
+
+    let port = port.to_string();
+    let accept_invalid = accept_invalid.to_string();
+    let username = form.smtp_username.trim();
+    let notice = form.smtp_welcome_notice.trim();
+    let mut pairs: Vec<(&str, &str)> = vec![
+        (crate::db::settings::SMTP_ENABLED, enabled),
+        (crate::db::settings::SMTP_HOST, host),
+        (crate::db::settings::SMTP_PORT, &port),
+        (crate::db::settings::SMTP_TLS, tls),
+        (crate::db::settings::SMTP_TLS_ACCEPT_INVALID_CERTS, &accept_invalid),
+        (crate::db::settings::SMTP_FROM, from),
+        (crate::db::settings::SMTP_USERNAME, username),
+        (crate::db::settings::SMTP_PUBLIC_URL, public_url),
+        (crate::db::settings::SMTP_WELCOME_NOTICE, notice),
+        (crate::db::settings::ACCESS_REQUESTS_ENABLED, access_req),
+    ];
+    if let Some(enc) = password_enc.as_deref() {
+        pairs.push((crate::db::settings::SMTP_PASSWORD_ENC, enc));
+    }
+    // ONE transaction: the server, its login, its password and its
+    // certificate exception are saved together or not at all, so a message
+    // is never sent with parts of two configurations.
+    match crate::db::settings::set_many_if_unchanged(db, &pairs, actor, &WATCHED, &stored).await {
+        Ok(true) => {}
+        // Someone else saved these settings since this form's decision was
+        // taken: nothing was written; the page shows what is stored now.
+        Ok(false) => return Redirect::to("/admin/system?flash=smtp-stale").into_response(),
+        Err(e) => {
+            tracing::error!(error = ?e, "save smtp settings failed");
             return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
         }
     }
 
+    if cert_cleared || password_dropped {
+        return Redirect::to("/admin/system?flash=smtp-saved-host-changed").into_response();
+    }
     Redirect::to("/admin/system?flash=smtp-saved").into_response()
 }
 
@@ -431,6 +502,8 @@ struct SmtpTestForm {
 async fn test_smtp(
     admin: RequireAdmin,
     State(state): State<AppState>,
+    loc: Locale,
+    theme: Theme,
     Form(form): Form<SmtpTestForm>,
 ) -> Response {
     let Some(db) = state.db.as_ref() else {
@@ -450,19 +523,37 @@ async fn test_smtp(
     if to.is_empty() {
         return Redirect::to("/admin/system?flash=smtp-test-fail").into_response();
     }
+    let mut args = fluent_bundle::FluentArgs::new();
+    args.set("actor", admin.actor().to_string());
     let msg = crate::mailer::MailMessage {
         to: to.to_string(),
-        subject: format!("Ruscker SMTP test ({})", admin.actor()),
-        body: "This is a test e-mail sent from Ruscker Admin (/admin/system).".to_string(),
+        subject: state.locales.t(loc, "mail-smtp-test-subject", None),
+        body: state.locales.t(loc, "mail-smtp-test-body", Some(&args)),
     };
     match crate::mailer::send_now(&cfg, &msg).await {
         Ok(()) => Redirect::to("/admin/system?flash=smtp-test-ok").into_response(),
         Err(e) => {
-            tracing::warn!(error = ?e, "smtp test send failed");
-            Redirect::to("/admin/system?flash=smtp-test-fail").into_response()
+            // The reason goes on the page (an Admin asked for this test and
+            // is the one who can fix the settings), not only to the log. A
+            // server may quote back what it was sent: the login's secrets
+            // are cut out of the text first, for the page and for the log.
+            let reason = crate::mailer::redact_secrets(&cfg, &format!("{e:#}"));
+            tracing::warn!(error = %reason, "smtp test send failed");
+            let reason: String = reason.chars().take(MAX_TEST_ERROR_CHARS).collect();
+            let mut resp =
+                render_page(&admin, &state, loc, theme, "smtp-test-fail", Some(reason)).await;
+            // Answered in place (no redirect), so mark it as not to be kept.
+            resp.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+            resp
         }
     }
 }
+
+/// Longest failure reason shown after a failed test e-mail.
+const MAX_TEST_ERROR_CHARS: usize = 600;
 
 #[cfg(test)]
 mod tests {

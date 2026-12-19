@@ -662,6 +662,132 @@ fn give_back(q: &mut Window, at: std::time::Instant) {
     }
 }
 
+/// What one public form (password recovery, access request) accepts.
+#[derive(Debug, Clone, Copy)]
+pub struct FormBudget {
+    /// Submissions about one subject (the typed username or e-mail).
+    pub subject_max: usize,
+    /// From one address (an IPv6 /64 counts as one).
+    pub address_max: usize,
+    /// From everywhere together.
+    pub global_max: usize,
+    /// The window all three are counted in.
+    pub window: std::time::Duration,
+}
+
+#[derive(Debug, Default)]
+struct FormState {
+    global: Window,
+    by_subject: std::collections::HashMap<String, Window>,
+    by_address: std::collections::HashMap<String, Window>,
+}
+
+/// Budget of a public form that anyone can submit without signing in.
+///
+/// These forms used to share the sign-in throttle. That was wrong twice
+/// over: a flood of recovery requests used up the budget people need to
+/// SIGN IN, and the sign-in throttle answers repeated tries with a growing
+/// delay — right for password guessing, wrong for a form a whole office may
+/// legitimately submit from one address. So each form has plain ceilings of
+/// its own — per subject, per address, global — and no delay that grows.
+///
+/// Like the sign-in throttle: counted when admitted, under one lock, in
+/// memory and per process.
+#[derive(Debug)]
+pub struct PublicFormLimiter {
+    state: std::sync::Mutex<FormState>,
+    budget: FormBudget,
+}
+
+impl PublicFormLimiter {
+    pub fn new(budget: FormBudget) -> Self {
+        Self { state: std::sync::Mutex::new(FormState::default()), budget }
+    }
+
+    /// Admit one submission about `subject` from `address`, or say how long
+    /// to wait. An admitted submission is counted at once.
+    pub fn admit(&self, subject: &str, address: &str) -> Result<(), std::time::Duration> {
+        self.admit_at(std::time::Instant::now(), subject, address)
+    }
+
+    fn admit_at(
+        &self,
+        now: std::time::Instant,
+        subject: &str,
+        address: &str,
+    ) -> Result<(), std::time::Duration> {
+        let b = self.budget;
+        let subject: String =
+            subject.trim().to_lowercase().chars().take(LIMITER_KEY_MAX_CHARS).collect();
+        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let st = &mut *st;
+        // Check all three before counting in any: a refusal counts nowhere.
+        if let Some(wait) = full(&mut st.global, b.global_max, b.window, now) {
+            return Err(wait);
+        }
+        if let Some(wait) = st
+            .by_address
+            .get_mut(address)
+            .and_then(|q| full(q, b.address_max, b.window, now))
+        {
+            return Err(wait);
+        }
+        if let Some(wait) = st
+            .by_subject
+            .get_mut(&subject)
+            .and_then(|q| full(q, b.subject_max, b.window, now))
+        {
+            return Err(wait);
+        }
+        // Keys are only added by admitted submissions, so each map holds at
+        // most `global_max` live ones; drop the dead before they pile up.
+        for map in [&mut st.by_address, &mut st.by_subject] {
+            if map.len() > b.global_max.saturating_mul(2) {
+                map.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) < b.window));
+            }
+        }
+        st.global.push_back(now);
+        st.by_address.entry(address.to_string()).or_default().push_back(now);
+        st.by_subject.entry(subject).or_default().push_back(now);
+        Ok(())
+    }
+}
+
+/// The budgets of the two public forms. They share nothing with each other
+/// nor with [`LoginRateLimiter`]: flooding one closes neither the other nor
+/// sign-in.
+#[derive(Debug)]
+pub struct PublicForms {
+    /// `/admin/forgot-password`.
+    pub recovery: PublicFormLimiter,
+    /// `/request-access`.
+    pub access_request: PublicFormLimiter,
+}
+
+impl Default for PublicForms {
+    fn default() -> Self {
+        let ten_minutes = std::time::Duration::from_secs(600);
+        Self {
+            // A person rarely asks twice (and a second link within three
+            // minutes is not sent anyway); an office behind one address may
+            // have several people asking.
+            recovery: PublicFormLimiter::new(FormBudget {
+                subject_max: 5,
+                address_max: 20,
+                global_max: 200,
+                window: ten_minutes,
+            }),
+            // Stored requests are further capped by the queue's own ceiling.
+            access_request: PublicFormLimiter::new(FormBudget {
+                subject_max: 5,
+                address_max: 10,
+                global_max: 100,
+                window: ten_minutes,
+            }),
+        }
+    }
+}
+
 impl LoginRateLimiter {
     pub fn with_policy(policy: LoginPolicy) -> Self {
         Self {
@@ -1624,6 +1750,52 @@ mod tests {
     }
 
     /// A small policy so the tests read easily.
+    /// A public form's budget: each of the three ceilings refuses on its
+    /// own, a refusal is not counted, and the window slides.
+    #[test]
+    fn public_form_budget_has_three_ceilings_and_no_growing_delay() {
+        use std::time::{Duration, Instant};
+        let window = Duration::from_secs(600);
+        let budget = FormBudget { subject_max: 2, address_max: 3, global_max: 5, window };
+        let t0 = Instant::now();
+
+        // Per subject, whatever the address (and whatever the spelling).
+        let f = PublicFormLimiter::new(budget);
+        assert!(f.admit_at(t0, "alice", "10.0.0.1").is_ok());
+        assert!(f.admit_at(t0, " ALICE ", "10.0.0.2").is_ok());
+        let wait = f.admit_at(t0 + Duration::from_secs(60), "alice", "10.0.0.3").unwrap_err();
+        // No growing delay: the wait is what is left of the window.
+        assert_eq!(wait, Duration::from_secs(540));
+        // The refusal was not counted against the address.
+        for name in ["b", "c", "d"] {
+            assert!(f.admit_at(t0, name, "10.0.0.3").is_ok());
+        }
+        // The global ceiling: 5 admitted so far.
+        assert!(f.admit_at(t0, "e", "10.0.0.9").is_err());
+        // The window slides.
+        assert!(f.admit_at(t0 + window + Duration::from_secs(1), "alice", "10.0.0.1").is_ok());
+
+        // Per address.
+        let f = PublicFormLimiter::new(budget);
+        for name in ["a", "b", "c"] {
+            assert!(f.admit_at(t0, name, "10.0.0.1").is_ok());
+        }
+        assert!(f.admit_at(t0, "d", "10.0.0.1").is_err());
+        assert!(f.admit_at(t0, "d", "10.0.0.2").is_ok());
+    }
+
+    /// The forms' budgets are their own: using one up closes neither the
+    /// other form nor sign-in.
+    #[test]
+    fn public_forms_share_nothing_with_each_other_nor_with_sign_in() {
+        let forms = PublicForms::default();
+        let sign_in = LoginRateLimiter::default_policy();
+        while forms.recovery.admit("someone", "10.0.0.1").is_ok() {}
+        assert!(forms.recovery.admit("someone", "10.0.0.1").is_err());
+        assert!(forms.access_request.admit("someone", "10.0.0.1").is_ok());
+        assert!(sign_in.begin("someone", "10.0.0.1").is_ok());
+    }
+
     fn policy() -> LoginPolicy {
         LoginPolicy {
             window: Duration::from_secs(60),

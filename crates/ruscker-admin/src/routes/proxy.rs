@@ -3342,6 +3342,7 @@ mod tests {
             admin_sessions: StdArc::new(crate::auth::InMemoryAdminSessionStore::default()),
             log_buffer: None,
             login_limiter: StdArc::new(crate::auth::LoginRateLimiter::default_policy()),
+            public_forms: Default::default(),
             api_limiter: StdArc::new(crate::ratelimit::ApiRateLimiter::new()),
             db: None,
             images_dir: None,

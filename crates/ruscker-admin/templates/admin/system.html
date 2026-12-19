@@ -12,23 +12,30 @@
   </div>
 </div>
 
-{% if flash == "alerts-bad-url" || flash == "alerts-no-url" || flash == "smtp-bad-url" || flash == "smtp-bad-port" || flash == "smtp-bad-from" || flash == "smtp-no-key" || flash == "smtp-test-fail" || flash == "smtp-disabled" %}
+{% if flash == "alerts-bad-url" || flash == "alerts-no-url" || flash == "smtp-bad-url" || flash == "smtp-bad-port" || flash == "smtp-bad-from" || flash == "smtp-no-key" || flash == "smtp-test-fail" || flash == "smtp-disabled" || flash == "smtp-stale" %}
   <div class="admin-login-error mb-3" role="alert" style="max-width:680px">
     <i class="ti ti-alert-circle" aria-hidden="true"></i>
-    {% if flash == "alerts-bad-url" %}{{ self.t("admin-system-alerts-flash-bad-url") }}
+    <div style="min-width:0">
+      {% if flash == "alerts-bad-url" %}{{ self.t("admin-system-alerts-flash-bad-url") }}
     {% else if flash == "alerts-no-url" %}{{ self.t("admin-system-alerts-flash-no-url") }}
     {% else if flash == "smtp-bad-url" %}{{ self.t("admin-system-smtp-flash-bad-url") }}
     {% else if flash == "smtp-bad-port" %}{{ self.t("admin-system-smtp-flash-bad-port") }}
     {% else if flash == "smtp-bad-from" %}{{ self.t("admin-system-smtp-flash-bad-from") }}
     {% else if flash == "smtp-no-key" %}{{ self.t("admin-system-smtp-flash-no-key") }}
     {% else if flash == "smtp-disabled" %}{{ self.t("admin-system-smtp-flash-disabled") }}
+    {% else if flash == "smtp-stale" %}{{ self.t("admin-system-smtp-flash-stale") }}
     {% else %}{{ self.t("admin-system-smtp-flash-test-fail") }}{% endif %}
+    {% if let Some(reason) = smtp_test_error %}
+      <div class="dash-mono text-xs mt-1" style="white-space:pre-wrap;word-break:break-word" data-smtp-test-error>{{ reason }}</div>
+    {% endif %}
+    </div>
   </div>
 {% else if flash != "" %}
   <div class="admin-flash-ok mb-3" role="status" style="max-width:680px">
     <i class="ti ti-check" aria-hidden="true"></i>
     {% if flash == "alerts-test" %}{{ self.t("admin-system-alerts-flash-test") }}
     {% else if flash == "smtp-saved" %}{{ self.t("admin-system-smtp-flash-saved") }}
+    {% else if flash == "smtp-saved-host-changed" %}{{ self.t("admin-system-smtp-flash-saved-host-changed") }}
     {% else if flash == "smtp-test-ok" %}{{ self.t("admin-system-smtp-flash-test-ok") }}
     {% else %}{{ self.t("admin-system-alerts-flash-saved") }}{% endif %}
   </div>

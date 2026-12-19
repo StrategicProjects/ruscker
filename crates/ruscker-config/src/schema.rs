@@ -110,6 +110,13 @@ pub struct Server {
     /// which address and browser. Absent ⇒ 180; `0` keeps everything.
     #[serde(rename = "activity-retention-days")]
     pub activity_retention_days: Option<u32>,
+
+    /// For how many hours a first / temporary password works — one an
+    /// administrator assigned and the account must change at sign-in. After
+    /// that the account cannot sign in until it gets a new one. Absent ⇒ 72;
+    /// `0` ⇒ such passwords never expire.
+    #[serde(rename = "initial-password-validity-hours")]
+    pub initial_password_validity_hours: Option<u32>,
 }
 
 /// `server.oidc-provider` — a Ruscker extension, not a ShinyProxy key.
@@ -220,10 +227,21 @@ pub fn issuer_path(issuer: &str) -> &str {
     }
 }
 
+/// Default for `server.initial-password-validity-hours`.
+pub const DEFAULT_INITIAL_PASSWORD_VALIDITY_HOURS: u32 = 72;
+
 /// Default for `server.activity-retention-days`.
 pub const DEFAULT_ACTIVITY_RETENTION_DAYS: u32 = 180;
 
 impl Server {
+    /// Hours a first / temporary password stays valid; `0` means it never
+    /// expires. Capped at ten years so a typo cannot overflow date arithmetic.
+    pub fn effective_initial_password_validity_hours(&self) -> u32 {
+        self.initial_password_validity_hours
+            .unwrap_or(DEFAULT_INITIAL_PASSWORD_VALIDITY_HOURS)
+            .min(87_600)
+    }
+
     /// Days of user activity to keep; `0` means no automatic purge.
     /// Capped at a century so a typo cannot overflow date arithmetic.
     pub fn effective_activity_retention_days(&self) -> u32 {
@@ -2461,6 +2479,15 @@ mod tests {
     }
 
     /// Activity retention: 180 days unless set, and `0` turns the purge off.
+    #[test]
+    fn initial_password_validity_defaults_to_72_hours_and_zero_disables() {
+        assert_eq!(Server::default().effective_initial_password_validity_hours(), 72);
+        let cfg = Config::from_yaml("server:\n  initial-password-validity-hours: 24\nproxy:\n  specs: []\n").unwrap();
+        assert_eq!(cfg.server.effective_initial_password_validity_hours(), 24);
+        let cfg = Config::from_yaml("server:\n  initial-password-validity-hours: 0\nproxy:\n  specs: []\n").unwrap();
+        assert_eq!(cfg.server.effective_initial_password_validity_hours(), 0);
+    }
+
     #[test]
     fn activity_retention_defaults_to_180_days_and_zero_disables() {
         assert_eq!(Server::default().effective_activity_retention_days(), 180);

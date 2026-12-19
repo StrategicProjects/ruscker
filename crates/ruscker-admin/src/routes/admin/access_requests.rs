@@ -59,6 +59,17 @@ impl AccessRequestsPage<'_> {
         self.locales.t(self.locale, key, None)
     }
 
+    /// "This first password stops working in N hours" — `None` when first
+    /// passwords have no validity configured.
+    fn expires_note(&self) -> Option<String> {
+        let hours = db::users::initial_password_validity_hours();
+        (hours > 0).then(|| {
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("hours", hours);
+            self.locales.t(self.locale, "admin-req-new-account-expires", Some(&args))
+        })
+    }
+
     fn kpis(&self) -> [KpiMetric; 2] {
         [
             KpiMetric::new("ti-clock", "admin-req-kpi-pending", self.pending_count),

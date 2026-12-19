@@ -675,6 +675,9 @@ impl AdminServer {
             let _ = activity::spawn(&self.state.activity, db.clone());
             // Retention (#1079): activity rows carry personal data and are
             // purged after `server.activity-retention-days` (default 180).
+            db::users::set_initial_password_validity_hours(
+                self.state.config.server.effective_initial_password_validity_hours(),
+            );
             let days = self.state.config.server.effective_activity_retention_days();
             #[allow(clippy::let_underscore_future)]
             let _ = activity::spawn_retention(db.clone(), days);

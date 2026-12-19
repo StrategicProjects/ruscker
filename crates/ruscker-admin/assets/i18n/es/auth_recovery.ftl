@@ -66,6 +66,7 @@ mail-password-changed-body =
     Hola { $username },
 
     Su contraseña ha sido cambiada correctamente. Si no reconoce esta acción, contacte al administrador de inmediato.
+mail-welcome-expires = Úsela pronto: esta contraseña inicial deja de valer { $hours } horas después de emitida, y elegirá la suya en el primer acceso.
 mail-welcome-subject = Acceso habilitado al portal
 mail-welcome-no-apps = (No hay aplicaciones específicas listadas; ingrese al portal para ver los elementos disponibles.)
 mail-welcome-body =
@@ -139,4 +140,5 @@ admin-req-new-account-mailed = También se envió a la persona por correo. Es la
 admin-req-new-account-not-mailed = NO se envió por correo (el envío está desactivado o la solicitud no tiene dirección): entréguela usted mismo a la persona. Es la única vez que se muestra; la cuenta deberá elegir una nueva contraseña en el primer acceso.
 admin-req-new-account-username = Usuario
 admin-req-new-account-password = Primera contraseña
+admin-req-new-account-expires = Esta contraseña inicial deja de valer en { $hours } horas si la cuenta no ha hecho el primer acceso.
 admin-req-flash-stale = Esta solicitud ya fue revisada o la cuenta vinculada ya no existe.

@@ -82,6 +82,12 @@
       {{ self.t("admin-login-error-throttled") }}
     </div>
   {% endif %}
+  {% if error == "initial-expired" %}
+    <div class="admin-login-error" role="alert">
+      <i class="ti ti-alert-circle" aria-hidden="true"></i>
+      {{ self.t("admin-login-error-initial-expired") }}
+    </div>
+  {% endif %}
   {% if error == "signout-unconfirmed" %}
     <div class="admin-login-error" role="alert">
       <i class="ti ti-alert-circle" aria-hidden="true"></i>

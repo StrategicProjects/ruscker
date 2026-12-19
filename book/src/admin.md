@@ -146,7 +146,11 @@ button (key icon) fills in one that is easy to type by hand, such as
 It still satisfies the policy, but it is much easier to guess than the random
 one (about a billion combinations), so use it only as a first or temporary
 password — the account has to replace it at the next sign-in, and sign-in
-attempts are throttled. **Password fields are masked** (type
+attempts are throttled. **Any first or temporary password expires**: 72 hours
+after it was assigned (set `server.initial-password-validity-hours`; `0`
+disables it) an account that has not signed in and changed it is refused, with
+a message telling the person to ask for a new one. Resetting the password in
+**Users** starts the clock again. **Password fields are masked** (type
 `password`) throughout the panel otherwise, so a shoulder-surfer can't
 read a password as you type it.
 

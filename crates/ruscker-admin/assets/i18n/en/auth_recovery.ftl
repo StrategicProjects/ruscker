@@ -66,6 +66,7 @@ mail-password-changed-body =
     Hello { $username },
 
     Your password has been changed. If you do not recognize this activity, contact an administrator immediately.
+mail-welcome-expires = Use it soon: this first password stops working { $hours } hours after it was issued, and you will be asked to choose your own at the first sign-in.
 mail-welcome-subject = Your portal account is ready
 mail-welcome-no-apps = (No specific applications listed; sign in to the portal to view available items.)
 mail-welcome-body =
@@ -139,4 +140,5 @@ admin-req-new-account-mailed = It was also sent to the person by e-mail. This is
 admin-req-new-account-not-mailed = It was NOT sent by e-mail (e-mail is off or the request has no address): hand it to the person yourself. This is the only time it is shown; the account must choose a new password at the first sign-in.
 admin-req-new-account-username = Username
 admin-req-new-account-password = First password
+admin-req-new-account-expires = This first password stops working { $hours } hours from now if the account has not signed in.
 admin-req-flash-stale = This request was already reviewed or the linked account no longer exists.

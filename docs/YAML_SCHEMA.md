@@ -29,6 +29,7 @@ server:
   servlet.context-path: /apps
   timezone: America/Recife             # Zone the SCHEDULER uses (see below)
   activity-retention-days: 180         # Days of user activity kept (default 180; 0 = forever)
+  initial-password-validity-hours: 72  # Hours a first/temporary password works (default 72; 0 = forever)
   oidc-provider:                       # "Sign in with Ruscker" (see below); off when absent
     enabled: true
     issuer: https://portal.example.org
@@ -96,6 +97,16 @@ apps, users, credentials) or the Logs tab. Those render in each
 viewer's own browser timezone — they're records of past events with a
 human looking at them, whereas the scheduler has no viewer, which is
 why it needs a configured zone.
+
+### `server.initial-password-validity-hours` — how long a first password works
+
+A password an administrator assigns — creating an account, resetting one, or
+approving an access request — is temporary: the account must replace it at the
+next sign-in. This sets for how many hours it works. Once that time has passed
+without the change, the sign-in is refused with "your first password has
+expired" and an administrator (or a reset link, when e-mail is enabled) gives
+the account a new one. Default `72`; `0` disables the expiry. Accounts that
+were already waiting for a first sign-in before upgrading are not affected.
 
 ### `server.activity-retention-days` — how long sign-ins are kept
 

@@ -1116,6 +1116,28 @@ pub async fn verify_login_with_epoch(
     }
 }
 
+/// The e-mail address and authentication generation of the account with
+/// this id; `None` when it does not exist. What a queued first password is
+/// checked against at the moment it is sent.
+pub async fn mail_target(db: &ConfigDb, user_id: &str) -> Result<Option<(Option<String>, i64)>> {
+    let row: Option<(Option<String>, i64)> = match db {
+        ConfigDb::Sqlite(pool) => {
+            sqlx::query_as("SELECT email, auth_epoch FROM users WHERE id = ?")
+                .bind(user_id)
+                .fetch_optional(pool)
+                .await
+        }
+        ConfigDb::Postgres(pool) => {
+            sqlx::query_as("SELECT email, auth_epoch FROM users WHERE id = $1")
+                .bind(user_id)
+                .fetch_optional(pool)
+                .await
+        }
+    }
+    .context("mail target of an account")?;
+    Ok(row)
+}
+
 /// The account's immutable id, role and authentication generation, read
 /// together; `None` when the account does not exist. What a session is
 /// minted against.

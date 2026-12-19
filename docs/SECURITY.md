@@ -576,8 +576,10 @@ easy-to-type generator — do not depend on either.
   while it waited, or after the third failure; messages still waiting when
   the process stops are not sent. No page reports delivery: the approval
   page says only whether the message was **handed to the queue**. A queued
-  first password goes to the address the account had when it was queued,
-  even if the address is corrected in the minutes it may wait.
+  first password is checked against its account at the moment it is sent:
+  if the account's address was corrected while it waited, it goes to the
+  address the account has now; if the password was replaced meanwhile, the
+  address removed or the account deleted, it is not sent.
   The reason shown after a failed test e-mail has the SMTP password cut
   out, in clear and in the base64 forms it is sent in.
 - **Reset links.** A random token, stored only as a hash, single use, valid
@@ -616,13 +618,21 @@ easy-to-type generator — do not depend on either.
   "submitted" before the account lookup and the insert, which run in a task
   of their own: the answer and its timing do not depend on whether the
   username already has an account. A full queue answers "too many" to
-  everyone. What does differ is the **receipt**: with e-mail on, only a
-  request that was stored is acknowledged — to the address typed in the
-  form, one open request per address. Control characters in the text fields
+  everyone. **No receipt is e-mailed** for a public request: sent only
+  when a request was stored, it would tell whoever typed the address
+  whether the username was free, and it would make the form a way to send
+  mail to an address nobody verified. The person hears by e-mail when a
+  reviewer decides. Control characters in the text fields
   are refused. It has a budget of its own,
   apart from the sign-in throttle: per ten minutes, 5 submissions per
   username, 10 per address and 100 in total. Nothing in a request is trusted: the reviewer chooses what is
-  granted. An Editor reviews only requests naming at least one of their
+  granted. **Who may review is decided by the group asked for, not by who
+  asks**: an Editor reviews a request from anyone — a visitor with no
+  account, or an account in none of the Editor's groups — as long as it
+  names at least one of the Editor's groups. This is deliberate: the person
+  asking to join a team is, by definition, not in it yet, and the Editor of
+  that team is who knows whether they belong. What bounds it is what the
+  Editor can *grant*. An Editor reviews only requests naming at least one of their
   groups and can grant only their own groups (a mixed list is refused
   whole); for a group request linked to an existing account, not when that
   account is an Admin or their own — re-checked on the account row the

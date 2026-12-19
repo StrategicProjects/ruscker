@@ -720,8 +720,12 @@ mod tests {
         let url = std::env::var("RUSCKER_TEST_PG_URL")
             .expect("set RUSCKER_TEST_PG_URL to a reachable postgres:// DSN");
         let pool = crate::db::open_pg(&url).await.unwrap();
-        // The 0001 migration seeds the singleton with empty fields.
-        let lc = fetch(&ConfigDb::Postgres(pool)).await.unwrap();
+        let db = ConfigDb::Postgres(pool);
+        // The test database is shared and kept between runs, and other
+        // tests import a configuration that fills this row: start from a
+        // cleared row instead of assuming nobody wrote to it yet.
+        update(&db, &LandingCustomization::default(), None).await.unwrap();
+        let lc = fetch(&db).await.unwrap();
         assert!(lc.header_bg.is_none());
         assert!(lc.intro.is_none());
         assert!(lc.intro_locales.is_empty());

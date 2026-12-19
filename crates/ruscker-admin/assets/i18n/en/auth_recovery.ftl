@@ -100,11 +100,6 @@ req-access-groups-ph = Comma-separated (e.g. analytics, reports)
 req-access-justification = Justification
 req-access-justification-ph = Describe why you need access
 req-access-submit = Submit request
-mail-req-received-subject = Access request received
-mail-req-received-body =
-    Hello { $username },
-
-    We received your portal access request. It is queued for review and you will be notified by e-mail once a decision is made.
 mail-req-group-approved-subject = Additional access granted
 mail-req-group-approved-body =
     Hello { $username },

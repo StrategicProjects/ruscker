@@ -558,6 +558,7 @@ async fn approve(
                         to: to_email.to_string(),
                         subject,
                         body,
+                        follows: None,
                     });
                 }
             }
@@ -608,6 +609,7 @@ async fn reject(
                 to: to_email.to_string(),
                 subject,
                 body,
+                follows: None,
             });
         }
     }

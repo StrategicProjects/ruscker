@@ -291,6 +291,16 @@ pub async fn consume_and_set_password(
     match db {
         ConfigDb::Sqlite(pool) => {
             let mut tx = pool.begin().await.context("begin reset tx (sqlite)")?;
+            // A write as the FIRST statement: SQLite takes its write lock
+            // now (waiting its turn if another redemption holds it). Reading
+            // first and writing after would, when two redemptions run at
+            // once, leave the second with a stale snapshot it cannot
+            // upgrade — an error where the answer is "this link was used".
+            sqlx::query("UPDATE password_reset_tokens SET used_at = used_at WHERE token_hash = ?")
+                .bind(&token_hash)
+                .execute(&mut *tx)
+                .await
+                .context("lock reset token (sqlite)")?;
             let row: Option<(String, String, Option<String>, String)> = sqlx::query_as(
                 "SELECT u.id, u.username, u.email, t.purpose
                    FROM password_reset_tokens t
@@ -699,6 +709,40 @@ mod tests {
             .await
             .unwrap();
         assert!(find_valid_by_token(&db, &raw).await.unwrap().is_none());
+    }
+
+    /// Two redemptions of one link at the same instant: one changes the
+    /// password, the other is told the link is no longer valid — never an
+    /// error. On a FILE database with several connections (the in-memory
+    /// one has a single connection and cannot show the difference).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simultaneous_redemptions_never_error() {
+        let path = std::env::temp_dir().join(format!("ruscker-redeem-{}.db", uuid::Uuid::new_v4()));
+        let db = ConfigDb::Sqlite(crate::db::open(&path).await.unwrap());
+        let user = account(&db, "lena", "lena@example.org").await;
+        let hash = crate::db::users::hash_password("NewPass2!").unwrap();
+        for round in 0..40 {
+            // Each redemption moves the account's generation: a fresh link.
+            let raw = issue(&db, &user.id, TokenPurpose::Reset, Duration::minutes(20)).await.unwrap();
+            let mut tries = Vec::new();
+            for _ in 0..4 {
+                let (db, raw, hash) = (db.clone(), raw.clone(), hash.clone());
+                tries.push(tokio::spawn(async move { consume_and_set_password(&db, &raw, &hash).await }));
+            }
+            let mut won = 0;
+            for t in tries {
+                match t.await.unwrap() {
+                    Ok(Some(_)) => won += 1,
+                    Ok(None) => {}
+                    Err(e) => panic!("round {round}: a redemption failed instead of being refused: {e:#}"),
+                }
+            }
+            assert_eq!(won, 1, "round {round}");
+        }
+        drop(db);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
     /// Requests for one account arriving together get ONE link; after the

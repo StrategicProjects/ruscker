@@ -280,7 +280,7 @@ async fn issue_and_mail_link(state: &AppState, loc: Locale, identifier: &str) {
     args.set("link", link);
     args.set("minutes", RESET_TOKEN_TTL_MINS);
     let body = state.locales.t(loc, "mail-reset-body", Some(&args));
-    state.mailer.send(MailMessage { to: email, subject, body });
+    state.mailer.send(MailMessage { to: email, subject, body, follows: None });
 }
 
 /// The one answer of a recovery request, whatever happened behind it.
@@ -513,6 +513,7 @@ async fn reset_submit(
                 to: email.to_string(),
                 subject,
                 body,
+                follows: None,
             });
         }
     }
@@ -591,9 +592,23 @@ pub(crate) async fn send_welcome_email(
         body.push_str(cfg.welcome_notice.trim());
     }
 
+    // The message carries a working password and may wait minutes for its
+    // turn: it is tied to the account as it is now, and checked again when
+    // it leaves (address corrected → the new address; password replaced or
+    // account gone → not sent).
+    let follows = match db::users::account_ref(db, username).await {
+        Ok(Some((user_id, _, auth_epoch))) => Some(crate::mailer::AccountMail { user_id, auth_epoch }),
+        // No such account (any more): nothing to send a first password for.
+        Ok(None) => return false,
+        Err(e) => {
+            tracing::warn!(error = ?e, "account lookup for the welcome e-mail failed");
+            return false;
+        }
+    };
     state.mailer.send(MailMessage {
         to: to_email.to_string(),
         subject,
         body,
+        follows,
     })
 }

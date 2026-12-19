@@ -381,18 +381,29 @@ async fn save_smtp(
     }
 
     let host = form.smtp_host.trim();
-    // The certificate exception belongs to ONE server. When the server
-    // changes, an exception that was already stored does not follow it: the
-    // administrator ticks it again for the new server, knowingly.
-    let stored = crate::db::settings::get_many(
+    // The certificate exception and the stored password belong to ONE
+    // server. When the server changes, neither follows it: the exception is
+    // ticked again, knowingly, and the password is typed again. Otherwise
+    // whoever holds an Admin session could point the form at a server of
+    // their own and be handed a password the admin never shows.
+    // A failed read refuses the save: guessing "nothing was stored" here
+    // would carry both over.
+    let stored = match crate::db::settings::get_many(
         db,
         &[
             crate::db::settings::SMTP_HOST,
             crate::db::settings::SMTP_TLS_ACCEPT_INVALID_CERTS,
+            crate::db::settings::SMTP_PASSWORD_ENC,
         ],
     )
     .await
-    .unwrap_or_default();
+    {
+        Ok(stored) => stored,
+        Err(e) => {
+            tracing::error!(error = ?e, "read smtp settings before saving failed");
+            return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
+        }
+    };
     let stored_host = stored
         .get(crate::db::settings::SMTP_HOST)
         .map(|h| h.trim())
@@ -404,9 +415,16 @@ async fn save_smtp(
     let cert_cleared =
         host_changed && had_exception && form.smtp_accept_invalid_certs.is_some();
     let accept_invalid = form.smtp_accept_invalid_certs.is_some() && !cert_cleared;
+    let had_password = stored
+        .get(crate::db::settings::SMTP_PASSWORD_ENC)
+        .is_some_and(|v| !v.is_empty());
+    let password_dropped = host_changed
+        && had_password
+        && form.smtp_password.is_empty()
+        && form.smtp_clear_password.is_none();
 
     // The new password (or its removal) is saved WITH the rest.
-    let password_enc = if form.smtp_clear_password.is_some() {
+    let password_enc = if form.smtp_clear_password.is_some() || password_dropped {
         Some(String::new())
     } else if !form.smtp_password.is_empty() {
         match crate::mailer::encrypt_secret(&state.master_key, &form.smtp_password) {
@@ -447,8 +465,8 @@ async fn save_smtp(
         return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "db error").into_response();
     }
 
-    if cert_cleared {
-        return Redirect::to("/admin/system?flash=smtp-saved-cert-cleared").into_response();
+    if cert_cleared || password_dropped {
+        return Redirect::to("/admin/system?flash=smtp-saved-host-changed").into_response();
     }
     Redirect::to("/admin/system?flash=smtp-saved").into_response()
 }

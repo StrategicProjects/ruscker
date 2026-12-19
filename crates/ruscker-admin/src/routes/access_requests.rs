@@ -205,6 +205,14 @@ async fn public_submit(
 
     let groups = db::users::parse_groups(&form.groups);
 
+    // A full queue answers the same to everyone, BEFORE the account lookup:
+    // otherwise "submitted" (the username exists) against "too many" (it
+    // does not) would tell the two apart while the queue is full. The
+    // ceiling inside the insert below stays as the guard against a burst.
+    if db::access_requests::count_pending_total(db).await.unwrap_or(0) >= MAX_PENDING_REQUESTS {
+        return too_many(std::time::Duration::from_secs(600)).await;
+    }
+
     // Avoid enumerating existing usernames or pending requests: if already
     // taken/pending, still return the generic "submitted" confirmation.
     let exists_user = db::users::fetch(db, &username).await.ok().flatten().is_some();

@@ -15,7 +15,8 @@
 {% if flash == "alerts-bad-url" || flash == "alerts-no-url" || flash == "smtp-bad-url" || flash == "smtp-bad-port" || flash == "smtp-bad-from" || flash == "smtp-no-key" || flash == "smtp-test-fail" || flash == "smtp-disabled" %}
   <div class="admin-login-error mb-3" role="alert" style="max-width:680px">
     <i class="ti ti-alert-circle" aria-hidden="true"></i>
-    {% if flash == "alerts-bad-url" %}{{ self.t("admin-system-alerts-flash-bad-url") }}
+    <div style="min-width:0">
+      {% if flash == "alerts-bad-url" %}{{ self.t("admin-system-alerts-flash-bad-url") }}
     {% else if flash == "alerts-no-url" %}{{ self.t("admin-system-alerts-flash-no-url") }}
     {% else if flash == "smtp-bad-url" %}{{ self.t("admin-system-smtp-flash-bad-url") }}
     {% else if flash == "smtp-bad-port" %}{{ self.t("admin-system-smtp-flash-bad-port") }}
@@ -26,13 +27,14 @@
     {% if let Some(reason) = smtp_test_error %}
       <div class="dash-mono text-xs mt-1" style="white-space:pre-wrap;word-break:break-word" data-smtp-test-error>{{ reason }}</div>
     {% endif %}
+    </div>
   </div>
 {% else if flash != "" %}
   <div class="admin-flash-ok mb-3" role="status" style="max-width:680px">
     <i class="ti ti-check" aria-hidden="true"></i>
     {% if flash == "alerts-test" %}{{ self.t("admin-system-alerts-flash-test") }}
     {% else if flash == "smtp-saved" %}{{ self.t("admin-system-smtp-flash-saved") }}
-    {% else if flash == "smtp-saved-cert-cleared" %}{{ self.t("admin-system-smtp-flash-saved-cert-cleared") }}
+    {% else if flash == "smtp-saved-host-changed" %}{{ self.t("admin-system-smtp-flash-saved-host-changed") }}
     {% else if flash == "smtp-test-ok" %}{{ self.t("admin-system-smtp-flash-test-ok") }}
     {% else %}{{ self.t("admin-system-alerts-flash-saved") }}{% endif %}
   </div>

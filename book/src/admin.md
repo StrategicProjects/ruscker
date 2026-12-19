@@ -76,9 +76,11 @@ Notes on the SMTP settings:
   for a relay inside your own network whose certificate cannot be verified
   (expired, or issued for another name): the connection stays encrypted, but
   the server is no longer authenticated, so someone on the network path could
-  read the SMTP password and the messages. The exception belongs to the server
-  it was ticked for: save the form with another server name and it is switched
-  off (the page says so) — tick it again if the new server needs it.
+  read the SMTP password and the messages.
+- **Changing the server name** does not carry over what was given to the old
+  one: the certificate exception is switched off and the stored password is
+  dropped unless you type it in the same save (the page says so). Type the
+  password again, and tick the exception again if the new server needs it.
 - The whole form is saved together, or not at all when a field is refused.
 - **Send test e-mail** reports that the server *accepted* the message. A relay
   can accept a message that is later held back, so check that it arrives. When

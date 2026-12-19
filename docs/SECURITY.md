@@ -539,8 +539,11 @@ easy-to-type generator — do not depend on either.
   password, certificate exception — in **one transaction**, and a send reads
   them in one query, so a message never goes out with the server of one
   configuration and the password of another. When the server name changes,
-  a certificate exception that was already stored is switched off: it was
-  granted to the other server.
+  a certificate exception that was already stored is switched off and the
+  stored password is dropped unless it is typed again: both were given to
+  the other server, and the password — which the admin never shows — must
+  not be delivered to whatever name is typed into the form. A full queue
+  of access requests answers the same whether or not the username exists.
 - **Transport.** STARTTLS and implicit TLS verify the server's certificate
   chain and name. When STARTTLS is the chosen mode it is *required*, not
   opportunistic — a server that does not offer it is refused. The

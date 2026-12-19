@@ -155,4 +155,4 @@ req-access-username-ph = prenom.nom
 req-access-email-ph = vous@exemple.org
 mail-smtp-test-subject = Test de l’e-mail du portail
 mail-smtp-test-body = Ceci est un e-mail de test envoyé depuis l’administration du portail (Système), à la demande de { $actor }. Si vous le lisez, l’envoi d’e-mails fonctionne.
-admin-system-smtp-flash-saved-cert-cleared = Paramètres SMTP enregistrés. Le serveur a changé, donc « accepter un certificat invalide » a été désactivé : cochez-le de nouveau seulement si le nouveau serveur en a besoin.
+admin-system-smtp-flash-saved-host-changed = Paramètres SMTP enregistrés. Le serveur a changé, donc le mot de passe enregistré et « accepter un certificat invalide » n’ont pas été reportés sur lui : saisissez de nouveau le mot de passe et ne cochez de nouveau l’exception que si le nouveau serveur en a besoin.

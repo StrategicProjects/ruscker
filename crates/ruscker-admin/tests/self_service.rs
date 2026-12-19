@@ -655,6 +655,12 @@ async fn the_public_form_is_budgeted_and_the_queue_is_capped() {
     let (status, _, _, _) =
         call(&state, "POST", "/request-access", &public_form("late", "late@example.org", ""), None).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    // The same answer for a username that HAS an account: a full queue does
+    // not tell the two apart.
+    account(&db, "taken", Role::Viewer, &[], None).await;
+    let (status, _, _, _) =
+        call(&state, "POST", "/request-access", &public_form("taken", "taken@example.org", ""), None).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM access_requests")
         .fetch_one(&pool)
         .await
@@ -800,18 +806,33 @@ async fn smtp_settings_round_trip_through_the_form() {
     assert!(cfg.accept_invalid_certs);
     assert_eq!(cfg.password.as_str(), "s3cr3t+");
 
-    // Another server, with the box still ticked from before: the exception
-    // does not follow, and the page says so.
+    // Another server, with the box still ticked from before and no password
+    // typed: neither the exception nor the stored password follows (a
+    // password the admin never shows must not be handed to a server someone
+    // just typed), and the page says so.
     let moved = form("other.example.org", "&smtp_accept_invalid_certs=1");
     let (_, location, _, _) = call(&state, "POST", "/admin/system/smtp", &moved, Some(&admin)).await;
-    assert_eq!(location, "/admin/system?flash=smtp-saved-cert-cleared");
+    assert_eq!(location, "/admin/system?flash=smtp-saved-host-changed");
     let cfg = ruscker_admin::mailer::load_config(&db, &state.master_key).await.unwrap();
     assert_eq!(cfg.host, "other.example.org");
     assert!(!cfg.accept_invalid_certs);
-    // Ticked again for the new server: now it is kept.
-    let (_, location, _, _) = call(&state, "POST", "/admin/system/smtp", &moved, Some(&admin)).await;
+    assert!(!cfg.has_password && cfg.password.is_empty());
+    // Ticked and typed again for the new server: now both are kept.
+    let retyped = form("other.example.org", "&smtp_accept_invalid_certs=1&smtp_password=n3w");
+    let (_, location, _, _) = call(&state, "POST", "/admin/system/smtp", &retyped, Some(&admin)).await;
     assert_eq!(location, "/admin/system?flash=smtp-saved");
-    assert!(ruscker_admin::mailer::load_config(&db, &state.master_key).await.unwrap().accept_invalid_certs);
+    let cfg = ruscker_admin::mailer::load_config(&db, &state.master_key).await.unwrap();
+    assert!(cfg.accept_invalid_certs);
+    assert_eq!(cfg.password.as_str(), "n3w");
+    // A move WITH the password typed keeps what was typed.
+    let third = form("third.example.org", "&smtp_password=thr33");
+    let (_, location, _, _) = call(&state, "POST", "/admin/system/smtp", &third, Some(&admin)).await;
+    assert_eq!(location, "/admin/system?flash=smtp-saved");
+    assert_eq!(
+        ruscker_admin::mailer::load_config(&db, &state.master_key).await.unwrap().password.as_str(),
+        "thr33"
+    );
+    call(&state, "POST", "/admin/system/smtp", &retyped, Some(&admin)).await;
 
     // A refused save changes nothing at all.
     let bad = form("third.example.org", "").replace("smtp_port=2525", "smtp_port=99999");

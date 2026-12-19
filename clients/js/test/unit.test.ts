@@ -116,6 +116,15 @@ describe("browser sign-out, password and prompt", () => {
     );
   });
 
+  test("passwordRecoveryUrl and accessRequestUrl are fixed paths", () => {
+    assert.equal(browser.passwordRecoveryUrl({ issuer: `${ISSUER}/` }), `${ISSUER}/admin/forgot-password`);
+    assert.equal(browser.accessRequestUrl({ issuer: `${ISSUER}/` }), `${ISSUER}/request-access`);
+    assert.equal(
+      browser.accessRequestUrl({ issuer: "https://portal.example.org/sub" }),
+      "https://portal.example.org/sub/request-access",
+    );
+  });
+
   test("prompt=none only when asked", async () => {
     const plain = await browser.startSignIn({ issuer: ISSUER, clientId: "demo", redirectUri: REDIRECT });
     assert.equal(new URL(plain.url).searchParams.has("prompt"), false);
@@ -369,6 +378,12 @@ describe("server", () => {
 
   test("passwordChangeUrl is the fixed path, without any network call", () => {
     assert.equal(client("my app&x").passwordChangeUrl(), `${ISSUER}/admin/account/password?client_id=my+app%26x`);
+    assert.deepEqual(portal.calls, []);
+  });
+
+  test("passwordRecoveryUrl and accessRequestUrl are fixed paths, without any network call", () => {
+    assert.equal(client().passwordRecoveryUrl(), `${ISSUER}/admin/forgot-password`);
+    assert.equal(client().accessRequestUrl(), `${ISSUER}/request-access`);
     assert.deepEqual(portal.calls, []);
   });
 

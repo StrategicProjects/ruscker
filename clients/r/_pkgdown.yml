@@ -46,6 +46,8 @@ reference:
       - sso_finish
       - sso_sign_out_url
       - sso_password_url
+      - sso_recovery_url
+      - sso_access_request_url
   - title: The identity
     contents:
       - has_group

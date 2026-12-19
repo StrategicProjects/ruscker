@@ -25,8 +25,7 @@ are documented by their READMEs, shown on their registry pages.
 > Published on [npm](https://www.npmjs.com/package/ruscker-sso),
 > [PyPI](https://pypi.org/project/ruscker-sso/),
 > [crates.io](https://crates.io/crates/ruscker-sso) and as a Go module;
-> the R package installs from the repository while its CRAN submission
-> is pending. Each package's README has a complete, runnable example
+> the R package is on [CRAN](https://cran.r-project.org/package=rusckersso). Each package's README has a complete, runnable example
 > for the most common framework of its language.
 
 ## What every package does
@@ -68,7 +67,7 @@ and returns the **identity**.
 Which of these a system receives is decided on the portal, per client
 (see [what the system may receive](./authentication.md#registering-a-system)).
 
-**Since 0.2.0** (R: in the development version, from the repository),
+**Since 0.2.0** (R: since 0.3.0),
 every package also builds two addresses, with no network call beyond the
 cached discovery document:
 
@@ -80,6 +79,14 @@ cached discovery document:
 - the **password** address, the portal's own page, which links back to
   the client's *System address* (see
   [Changing the password from the system](./authentication.md#changing-the-password-from-the-system)).
+
+**Since 0.3.0** there are two more addresses, fixed paths with no network
+call: the portal's **forgot my password** page and its public **request
+access** form (see
+[Password recovery and access requests](./authentication.md#password-recovery-and-access-requests)).
+The portal serves each only while the feature is switched on, and answers
+404 otherwise, so an application shows the link only when its operator
+knows the portal has the page.
 
 Starting a sign-in also takes `prompt=none`, so an application can check
 in silence that the portal session is still good when its own session
@@ -201,7 +208,9 @@ has_role(id, "fiscal", "gestor")
 Install:
 
 ```r
-remotes::install_github("StrategicProjects/ruscker", subdir = "clients/r")
+install.packages("rusckersso")
+# the newest functions, before they reach CRAN:
+# remotes::install_github("StrategicProjects/ruscker", subdir = "clients/r")
 ```
 
 The README has a complete Shiny app, including how to keep the pending

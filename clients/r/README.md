@@ -16,12 +16,11 @@ Both return the same **identity** object.
 ## Install
 
 ```r
-# straight from GitHub
-remotes::install_github("StrategicProjects/ruscker", subdir = "clients/r")
+# from CRAN
+install.packages("rusckersso")
 
-# or from a checkout of the repository
-install.packages(c("httr2", "jose", "jsonlite", "openssl", "rlang"))
-install.packages("clients/r", repos = NULL, type = "source")
+# the development version, straight from GitHub
+remotes::install_github("StrategicProjects/ruscker", subdir = "clients/r")
 ```
 
 Reference for every function: <https://ruscker.com/r/>.
@@ -158,6 +157,13 @@ A link to the portal's own password page (no network call):
 sso_password_url(client)
 #> "https://portal.example.org/admin/account/password?client_id=my-app"
 ```
+
+Two more links, both fixed paths with no network call (since 0.3.0):
+`sso_recovery_url(client)` returns `{issuer}/admin/forgot-password` and `sso_access_request_url(client)` returns
+`{issuer}/request-access`. The portal serves the first only while outgoing
+e-mail is enabled there and the second only while access requests are
+enabled; otherwise it answers 404, so show each link only when you know
+your portal has the page.
 
 To notice that the portal session ended without showing a page, start a
 sign-in with `sso_start(client, prompt = "none")` when the app's own

@@ -1,6 +1,6 @@
 {
   "name": "ruscker-sso",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Sign people in through a Ruscker portal (OpenID Connect): a dependency-free browser half and a Node backend half.",
   "license": "Apache-2.0",
   "author": "André Leite <leite@castlab.org>",
@@ -9,7 +9,8 @@
     "Hugo Vasconcelos <hugo.vasconcelos@ufpe.br>",
     "Carlos Amorim <carlos.agaf@ufpe.br>",
     "Diogo Bezerra <diogo.bezerra@ufpe.br>",
-    "Júlia Nascimento Barreto <juliabarreto@gd.seplag.pe.gov.br>"
+    "Júlia Nascimento Barreto <juliabarreto@gd.seplag.pe.gov.br>",
+    "Hortênsia Nunes Braz de Oliveira <hortensia.nunes@condepefidem.pe.gov.br>"
   ],
   "repository": {
     "type": "git",

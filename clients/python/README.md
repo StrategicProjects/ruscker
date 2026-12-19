@@ -112,6 +112,13 @@ def change_password():
     return RedirectResponse(sso.password_change_url())
 ```
 
+Two more links, both fixed paths with no network call (since 0.3.0):
+`sso.password_recovery_url()` returns `{issuer}/admin/forgot-password` and `sso.access_request_url()` returns
+`{issuer}/request-access`. The portal serves the first only while outgoing
+e-mail is enabled there and the second only while access requests are
+enabled; otherwise it answers 404, so show each link only when you know
+your portal has the page.
+
 `sso.start_sign_in(prompt="none")` asks the portal not to show a sign-in
 page: a person still signed in there comes straight back with a code, and
 anyone else comes back with `error=login_required` (`ProviderError`).

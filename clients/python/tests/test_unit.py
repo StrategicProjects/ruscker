@@ -240,6 +240,16 @@ def test_password_change_url(sso: RusckerSSO, provider: FakeProvider) -> None:
     assert provider.requests == []
 
 
+def test_recovery_and_access_request_urls(sso: RusckerSSO, provider: FakeProvider) -> None:
+    assert sso.password_recovery_url() == f"{ISSUER}/admin/forgot-password"
+    assert sso.access_request_url() == f"{ISSUER}/request-access"
+    sub = RusckerSSO(ISSUER + "/sub/", CLIENT_ID, SECRET, REDIRECT, http_client=httpx.Client(
+        transport=httpx.MockTransport(provider.handler)))
+    assert sub.password_recovery_url() == f"{ISSUER}/sub/admin/forgot-password"
+    assert sub.access_request_url() == f"{ISSUER}/sub/request-access"
+    assert provider.requests == []
+
+
 def test_pending_round_trips_through_json() -> None:
     p = PendingSignIn("s", "n", "v")
     assert PendingSignIn.from_json(p.to_json()) == p

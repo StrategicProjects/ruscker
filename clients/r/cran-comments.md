@@ -1,14 +1,17 @@
 ## Submission
 
-This is a new submission.
+An update of rusckersso, from 0.1.0 to 0.3.0. The version number follows
+the packages for other languages that implement the same contract; there
+was no 0.2.0 on CRAN.
+
+New functions: `sso_sign_out_url()`, `sso_password_url()`,
+`sso_recovery_url()`, `sso_access_request_url()`; `sso_start()` gains the
+argument `prompt`. Nothing was removed or changed incompatibly. Six
+co-authors were added to `Authors@R`.
 
 ## R CMD check results
 
-0 errors | 0 warnings | 1 note
-
-* checking CRAN incoming feasibility ... NOTE
-  Maintainer: 'André Leite <leite@castlab.org>'
-  New submission
+0 errors | 0 warnings | 0 notes
 
 ## Notes for the reviewer
 
@@ -26,4 +29,4 @@ This is a new submission.
 
 ## Downstream dependencies
 
-None: this is a new package.
+None.

@@ -304,6 +304,22 @@ func (c *Client) PasswordChangeURL() string {
 	return c.issuer + "/admin/account/password?client_id=" + url.QueryEscape(c.oauth.ClientID)
 }
 
+// PasswordRecoveryURL returns the address of the portal's "forgot my
+// password" page, {issuer}/admin/forgot-password. It is a fixed path; no
+// network. The portal serves it only while outgoing e-mail is enabled
+// there, and answers 404 otherwise.
+func (c *Client) PasswordRecoveryURL() string {
+	return c.issuer + "/admin/forgot-password"
+}
+
+// AccessRequestURL returns the address of the portal's public "request
+// access" form, {issuer}/request-access. It is a fixed path; no network.
+// The portal serves it only while access requests are enabled there, and
+// answers 404 otherwise.
+func (c *Client) AccessRequestURL() string {
+	return c.issuer + "/request-access"
+}
+
 // randomToken is 32 random bytes, URL-safe base64 (43 characters).
 func randomToken() (string, error) {
 	b := make([]byte, 32)

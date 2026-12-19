@@ -178,6 +178,8 @@ authURL, pending, err := sso.StartSignIn(rusckersso.WithPrompt("none"))
 |---|---|
 | `(*Client).SignOutURL(SignOut) (string, error)` | the discovery document's `end_session_endpoint` with `client_id`, then `id_token_hint`, `post_logout_redirect_uri`, `state` (each only when set). No network: the endpoint was read in `New`. Errors: `ErrDiscovery` (no `end_session_endpoint`), `ErrStateTooLong` (state over 512 characters) |
 | `(*Client).PasswordChangeURL() string` | `{issuer}/admin/account/password?client_id=…`. No network |
+| `(*Client).PasswordRecoveryURL() string` | `{issuer}/admin/forgot-password` (since 0.3.0). No network. The portal serves it only while outgoing e-mail is enabled, 404 otherwise |
+| `(*Client).AccessRequestURL() string` | `{issuer}/request-access` (since 0.3.0). No network. The portal serves it only while access requests are enabled, 404 otherwise |
 | `WithPrompt(value) SignInOption` | for `StartSignIn`; `"none"` sends `prompt=none`. Without it the URL is unchanged |
 
 ## The identity
@@ -214,9 +216,10 @@ the discovery document cannot be read or names a different issuer.
 
 ## Versions
 
-Releases are tags `clients/go/vX.Y.Z`; `go get …/clients/go@v0.2.0`.
+Releases are tags `clients/go/vX.Y.Z`; `go get …/clients/go@v0.3.0`.
 0.2.0 adds `SignOutURL`, `PasswordChangeURL` and `WithPrompt`;
-`StartSignIn()` calls written for 0.1 compile unchanged.
+`StartSignIn()` calls written for 0.1 compile unchanged. 0.3.0 adds
+`PasswordRecoveryURL` and `AccessRequestURL`.
 
 ## Tests
 

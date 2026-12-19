@@ -82,12 +82,47 @@ Notes on the SMTP settings:
   reason of a failed test is in the **Logs** tab.
 - The sender must be an address the relay is allowed to send for (SPF/DMARC of
   its domain); the same address is used in the envelope and in `From`.
-- Approving a new-account request generates a **simple first password**
-  (easy to type, for example `Tuvo-Meka-47`) and shows it
-  **once** to the reviewer, on the page that answers the approval; it is also
-  e-mailed when e-mail is working and the request has an address. The account
-  must choose a new password at its first sign-in. The request's e-mail
-  address must be valid and not in use by another account.
+
+With e-mail enabled, three things start to send messages: the **welcome
+e-mail** of a new account (username, first password, the apps it can open and
+your optional notice), the **password-recovery link** offered on the sign-in
+page (see [Authentication](./authentication.md#password-recovery-and-access-requests)),
+and the first password of an approved access request. Messages wait in a short
+queue and are sent one at a time; if the server is unreachable they are lost,
+not retried — the **Logs** tab says so.
+
+### Access requests
+
+Switch on **public access requests** under **System** and the sign-in page
+gains a **Request access** link (`/request-access`): a visitor fills in name,
+username, e-mail, the groups or apps wanted and a justification. A signed-in
+person asks for more groups at `/account/access-request`. Both land in
+**Requests** (`/admin/access-requests`).
+
+- **Who reviews.** Admins see every request. An Editor sees a request only
+  when it asks for one of the Editor's own groups, never one about an Admin
+  account and never their own; approving it grants only the Editor's groups.
+- **Approving a new account** creates it as a Viewer with the groups granted
+  and a **simple first password** (easy to type, for example `Tuvo-Meka-47`).
+  The password is shown **once** to the reviewer, on the page that answers
+  the approval, and is also e-mailed when e-mail is working. Copy it before
+  leaving the page: it is not stored in readable form and cannot be shown
+  again — reset the password under **Users** if it was lost. The account must
+  choose its own password at the first sign-in, and the first password
+  [expires](#users-and-access-levels-roles) like any other.
+- **Approving a group request** adds the groups to the account that asked. If
+  that account was deleted meanwhile — even if another was created with the
+  same name — the request is refused, not applied to the newcomer.
+- **Rejecting** closes the request. The note you type is e-mailed to the
+  person when e-mail is working and the request has an address — write it
+  for them to read.
+- **Messages.** With e-mail working, the person gets one when the request is
+  received, one when groups are granted, and one when it is rejected. The
+  messages go out in the language of whoever triggered them.
+- **Limits.** One open request per username and per e-mail address; the
+  e-mail must be valid and not belong to another account; the public form
+  stops accepting when 500 requests are waiting, and it is throttled per
+  address. Every approval and rejection is in the audit trail.
 
 The top-right account cluster has the same **language** (pt-BR / en-US /
 es-ES / fr-FR) and **theme** (light / dark / auto) pickers as the public

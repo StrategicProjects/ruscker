@@ -524,6 +524,57 @@ Status: living document. Tracks the Phase 5 security audit
   addresses (one IPv6 /64 is 2^64 of them) can't grow the map without
   bound.
 
+### 2.0 E-mail, password recovery and access requests (optional)
+
+Everything here is off until an Admin enables it under **System**.
+
+- **SMTP settings live in the database**, typed in the admin; nothing is
+  read from the environment or the YAML. The SMTP password is encrypted
+  with `RUSCKER_MASTER_KEY` (AES-256-GCM) and never rendered back. E-mail
+  cannot be enabled without a public portal URL, a server and a sender:
+  links in messages are built from the configured URL, **never from the
+  request's `Host` header**.
+- **Transport.** STARTTLS and implicit TLS verify the server's certificate
+  chain and name. STARTTLS is *required*, not opportunistic — a server that
+  does not offer it is refused. The unencrypted mode never sends
+  credentials, except to loopback. *Accept an invalid server certificate*
+  (off by default) drops both checks for relays that cannot be verified:
+  the session stays encrypted but the server is not authenticated, so an
+  attacker on the path could read the SMTP password and the messages.
+- **Recipient.** The address is parsed as a bare mailbox by the same rule
+  the validator uses; an address carrying display-name or list syntax is
+  rejected instead of being reinterpreted by the mail library.
+- **Reset links.** A random token, stored only as a hash, single use, valid
+  30 minutes, and bound to the account's authentication generation and
+  e-mail address at issue: a password, role or e-mail change — or another
+  link of the same account being used — closes it. Redemption re-checks all
+  of that inside the transaction that writes the password. A reset ends the
+  account's sessions and trusted-device grants and does **not** remove
+  two-step verification. The request page answers identically for known and
+  unknown accounts; an address shared by two accounts recovers neither; one
+  link per account every three minutes; the form is throttled per account
+  key and per address. *Known gap:* the response time of the page is not
+  equalized between the two cases.
+- **Access requests.** The public form is unauthenticated input: fields are
+  length-bounded, one open request per username and per e-mail, at most 500
+  waiting, throttled per address, and nothing in it is trusted — the
+  reviewer chooses what is granted. An Editor reviews only requests naming
+  one of their groups, never for an Admin account or for themselves, and
+  grants only their own groups. A group request is tied to the account's
+  id, so it cannot be applied to a different account that later took the
+  same username. Approvals and rejections are audited.
+- **First passwords.** The password generated on approval is shown once to
+  the reviewer over a `no-store` response and, when e-mail works, sent to
+  the person — **e-mail is not a confidential channel**, which is why such a
+  password is temporary. Any password assigned by someone else forces a
+  change at the first sign-in and **expires** after
+  `server.initial-password-validity-hours` (72 by default): a correct but
+  expired first password is refused and counted as a failed attempt. The
+  easy-to-type format (`Tuvo-Meka-47`) has about 2^30 combinations; it
+  relies on that expiry, the forced change and the sign-in throttle, and is
+  not meant for a password that stays. Setting the validity to `0` removes
+  one of the three.
+
 ### 2.1 OpenID Connect provider (optional)
 
 When `server.oidc-provider` is enabled, Ruscker signs users in for

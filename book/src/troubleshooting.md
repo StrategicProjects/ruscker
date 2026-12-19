@@ -162,6 +162,38 @@ strangers again: where each account signed in correctly is rebuilt
 from the audit log, and — with `RUSCKER_COOKIE_KEY` set — from the
 throttle's own memory, which also covers the token form.
 
+## The test e-mail fails, or is "accepted" and never arrives
+
+**System → Send test e-mail** tells you what the mail server answered; the
+full reason of a failure is in the **Logs** tab.
+
+| What you see | What it means | What to do |
+|---|---|---|
+| The option to enable e-mail does not stick | The public portal URL, the server or the sender is missing or not valid. | Fill in all three; the sender must be a plain address or `Name <address>`. |
+| `invalid peer certificate` in **Logs** | The server's certificate cannot be verified: expired, self-signed, or issued for another name than the one you typed. | Use the name the certificate was issued for. If the relay is inside your own network and cannot be fixed, tick **Accept an invalid server certificate** — the connection stays encrypted, the server is no longer authenticated. |
+| A timeout | The machine running Ruscker cannot reach that server and port. | Test from that machine (`nc -vz host 587`); relays often accept connections only from certain networks. |
+| Refused because of the password | Wrong credentials, or the stored password can no longer be decrypted because `RUSCKER_MASTER_KEY` changed. | Type the password again and save. |
+| "Unencrypted" with a username is refused | Ruscker does not send a password without TLS, except to the same machine. | Choose STARTTLS or TLS. |
+| Accepted, but nothing arrives | The relay took the message and it was dropped later: the sender's domain does not authorize that relay (SPF/DMARC), or the recipient's provider held it. | Use a sender the relay may send for; look in the spam folder; ask the relay's administrator. Several near-identical messages in a few seconds are often held back — one test at a time. |
+
+## "Forgot password" sends nothing
+
+The page always answers the same, so it cannot be used to find out which
+accounts exist. No message is sent when: e-mail is not enabled under
+**System**; the account has no e-mail address, or shares its address with
+another account; a link was already sent to that account in the last three
+minutes. Check the address under **Users**, and the **Logs** tab for a failed
+delivery. A link works once and for 30 minutes, and stops working if the
+account's password, e-mail or role changes meanwhile.
+
+## "Your first password has expired"
+
+The password is right, but it was assigned by an administrator more than 72
+hours ago and never replaced. Reset it under **Users → Edit** — that starts a
+new period — or let the person use **Forgot password**. To change the period
+for every account set `server.initial-password-validity-hours` (`0` disables
+the expiry); see [First passwords](./authentication.md#first-passwords).
+
 ## `429 Too Many Requests` from an API
 The spec's `api.rate-limit` is throttling the caller. The `Retry-After`
 header says when to retry. Behind a proxy, set

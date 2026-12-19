@@ -49,7 +49,9 @@ When outbound e-mail (SMTP) is enabled under **System** (`/admin/system`):
   when another link of the same account is used, and when the account's
   password, role or e-mail address changes. An account whose e-mail address is
   shared with another account cannot recover by itself — an administrator
-  resets it. The new password must differ from the current one.
+  resets it. The new password must differ from the current one. The page
+  answers the same way whether or not the account exists, and a new link for
+  the same account can be asked for again only after three minutes.
 - Creating a user in **Users** with an e-mail address sends a welcome e-mail
   with the username, initial password, links to every app the account can
   access, and the optional notice configured under **System** (for example,
@@ -58,7 +60,26 @@ When outbound e-mail (SMTP) is enabled under **System** (`/admin/system`):
 When the public access-request form is enabled under **System**, visitors can
 submit `/request-access` (and signed-in users can request additional groups at
 `/account/access-request`). Admins and group-scoped Editors review pending
-requests under **Requests** (`/admin/access-requests`).
+requests under **Requests** (`/admin/access-requests`) — see
+[Access requests](./admin.md#access-requests) in the admin guide.
+
+### First passwords
+
+A password somebody else chose for the account — an administrator creating or
+resetting it, a CSV import, an approved access request — is a **first
+password**: the account is taken to the change-password page at sign-in and
+reaches nothing else until it has chosen its own. A first password also
+**expires**: 72 hours after it was assigned, a sign-in with it is refused with
+"your first password has expired", even though the password is right. An
+administrator assigns a new one under **Users** (which starts the 72 hours
+again), or the person uses **Forgot password** when e-mail is enabled.
+`server.initial-password-validity-hours` changes the period; `0` turns the
+expiry off. Accounts that were already waiting for a first sign-in when the
+portal was upgraded to the release that introduced this have no expiry.
+
+Because it is short-lived, a first password may be simple: **Users** offers,
+next to the random generator, a button that fills in one made to be typed by
+hand (`Tuvo-Meka-47`).
 
 ### Two-step verification
 

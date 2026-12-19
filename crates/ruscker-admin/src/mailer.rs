@@ -566,9 +566,13 @@ async fn deliver(db: &ConfigDb, master_key: &MasterKey, outbox: &mut Outbox, w: 
             tracing::warn!(%to, %subject, "e-mail was switched off; dropping a waiting e-mail");
             return;
         }
-        Ok(cfg) => send_now(&cfg, &w.msg).await.map_err(|e| (is_retryable(&e), e)),
+        // The error is kept as TEXT with the login's secrets cut out (a
+        // server may quote back what it was sent): it only goes to the log.
+        Ok(cfg) => send_now(&cfg, &w.msg)
+            .await
+            .map_err(|e| (is_retryable(&e), redact_secrets(&cfg, &format!("{e:#}")))),
         // The settings could not be read just now: that may pass.
-        Err(e) => Err((true, e.context("load SMTP settings"))),
+        Err(e) => Err((true, format!("load SMTP settings: {e:#}"))),
     };
     let now = tokio::time::Instant::now();
     outbox.tried(&w.msg, now, result.is_ok());
@@ -576,13 +580,13 @@ async fn deliver(db: &ConfigDb, master_key: &MasterKey, outbox: &mut Outbox, w: 
     let attempts = w.attempts + 1;
     if may_pass && attempts < MAX_ATTEMPTS {
         let wait = RETRY_DELAYS[(attempts as usize - 1).min(RETRY_DELAYS.len() - 1)];
-        tracing::warn!(%to, %subject, attempts, retry_in_secs = wait.as_secs(), error = ?err,
+        tracing::warn!(%to, %subject, attempts, retry_in_secs = wait.as_secs(), error = %err,
             "SMTP delivery failed; will try again");
         if !outbox.push(w.msg, attempts, now + wait) {
             tracing::warn!(%to, %subject, "too many e-mails waiting; giving up on one");
         }
     } else {
-        tracing::warn!(%to, %subject, attempts, error = ?err, "SMTP delivery failed; e-mail lost");
+        tracing::warn!(%to, %subject, attempts, error = %err, "SMTP delivery failed; e-mail lost");
     }
 }
 

@@ -9,6 +9,45 @@ the [GitHub releases page](https://github.com/StrategicProjects/ruscker/releases
 
 ---
 
+## v0.2.65 — 2026-12-19
+
+What the review of v0.2.64's e-mail and access-request features left to do.
+
+- **Approving a request is all or nothing.** The decision, the new account
+  (or the new groups) and their audit entries are written together: no
+  request ends up approved without its account, and of two reviewers
+  acting at once exactly one decides. The request's full name becomes the
+  account's name.
+- **The requests page** has **Waiting** and **Reviewed** views, fifty per
+  page, with statuses and notes in the page's language. Deleting an
+  account closes its waiting requests; reviewed requests are removed after
+  `server.activity-retention-days`.
+- **The public forms have limits of their own**, apart from the sign-in
+  throttle: a flood of "forgot my password" or access requests no longer
+  slows people signing in. Both forms answer the same, and as quickly,
+  whether or not the account exists.
+- **Recovery links.** Several requests for one account within three
+  minutes send one link, also when they arrive at the same instant.
+  Changing an account's e-mail cancels its links for good — putting the
+  old address back does not revive one. Old links are deleted.
+- **Outgoing e-mail is paced and retried.** Messages leave two seconds
+  apart, and a minute apart for the same address (some providers hold
+  back bursts). A send that fails for a passing reason is tried twice
+  more; a server that stops answering no longer holds the queue.
+- **SMTP settings.** The form is saved as a whole. The stored password
+  and the "accept an invalid certificate" exception belong to the
+  connection they were given to: change the server, the port or the
+  security mode and the password must be typed again; a new server name
+  switches the exception off. **A failed test e-mail now shows the
+  reason on the page.**
+- An Editor can no longer decide a request whose owner became an Admin
+  while the page was open.
+- The account menu links to "request access to a group" when requests
+  are enabled.
+- **Upgrade note:** one database migration (two indexes on the requests
+  table) — with the package updater, this release waits for
+  `--allow-migrations`.
+
 ## v0.2.64 — 2026-12-19
 
 - **Outgoing e-mail.** **System** has an e-mail (SMTP) section: server,
